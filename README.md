@@ -2,6 +2,8 @@
 
 即刻（Jike）的 **非官方 HarmonyOS NEXT 第三方客户端**，纯 ArkTS / ArkUI 编写。
 
+> 版本更新日志：[CHANGELOG.md](CHANGELOG.md) · [GitHub Releases](https://github.com/jiaxuanrushi/jikemon/releases)
+
 > ⚠️ 本项目是个人学习研究项目，与即刻官方（上海若友网络科技有限公司）无任何关系。
 > 接口来自网页版的公开逆向成果（`api.ruguoapp.com`），随时可能随官方改动失效；
 > 请勿将本应用公开分发、上架应用商店或用于商业用途，由此产生的账号、法律风险由使用者自行承担。
