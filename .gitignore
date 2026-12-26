@@ -1,0 +1,16 @@
+# Generated files
+.hvigor/
+.idea/
+.preview/
+entry/.preview/
+oh_modules/
+build/
+entry/build/
+entry/oh_modules/
+local.properties
+*.hsp
+*.har
+*.hap
+*.app
+signing/
+.DS_Store

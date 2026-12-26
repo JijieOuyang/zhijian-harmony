@@ -1,0 +1,1000 @@
+import { http } from '@kit.NetworkKit';
+import { preferences } from '@kit.ArkData';
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import {
+  ApiComment,
+  ApiNotification,
+  ApiPost,
+  ApiStory,
+  ApiTopic,
+  ApiUser,
+  CommentPage,
+  CommentUi,
+  FeedPage,
+  LoginWaitResult,
+  NoticeUi,
+  PostUi,
+  RawResponse,
+  SearchResultUi,
+  StoryGroupUi,
+  StoryUi,
+  TopicUi,
+  UserUi
+} from '../model/Models';
+import {
+  isPostLike,
+  toCommentUi,
+  toNoticeUi,
+  toPostUi,
+  toStoryGroupUi,
+  toStoryUi,
+  toTopicUi,
+  toUserUi
+} from '../model/Normalize';
+
+const BASE_URL: string = 'https://api.ruguoapp.com';
+const WEB_ORIGIN: string = 'https://web.okjike.com';
+const WEB_UA: string = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+const PREF_NAME: string = 'jike_harmony_prefs';
+const EMPTY_BODY: Record<string, Object> = {};
+
+export interface NoticePage {
+  items: NoticeUi[];
+  loadMoreKey: Object | null;
+}
+
+/**
+ * 即刻 Web API 客户端（逆向接口，仅供学习研究使用）。
+ * 登录方式：扫码登录（sessions.create → 展示二维码 → sessions.wait_for_confirmation 轮询）。
+ * 令牌保存在本地 preferences 中，401 时自动用 refresh token 续期并重试一次。
+ */
+export class JikeApi {
+  private static instance: JikeApi | null = null;
+  private prefs: preferences.Preferences | null = null;
+  private accessToken: string = '';
+  private refreshToken: string = '';
+  private refreshPromise: Promise<boolean> | null = null;
+  private sessionGen: number = 0;
+
+  static get(): JikeApi {
+    if (JikeApi.instance === null) {
+      JikeApi.instance = new JikeApi();
+    }
+    return JikeApi.instance;
+  }
+
+  async init(context: common.UIAbilityContext): Promise<void> {
+    if (this.prefs !== null) {
+      return;
+    }
+    try {
+      this.prefs = await preferences.getPreferences(context, PREF_NAME);
+    } catch (err) {
+      this.prefs = null;
+    }
+    this.accessToken = await this.readPref('accessToken');
+    this.refreshToken = await this.readPref('refreshToken');
+  }
+
+  hasToken(): boolean {
+    return this.accessToken !== '';
+  }
+
+  async logout(): Promise<void> {
+    this.sessionGen = this.sessionGen + 1;
+    this.refreshPromise = null;
+    this.accessToken = '';
+    this.refreshToken = '';
+    if (this.prefs !== null) {
+      try {
+        await this.prefs.put('accessToken', '');
+        await this.prefs.put('refreshToken', '');
+        await this.prefs.flush();
+      } catch (err) {
+        // 忽略清理本地登录态失败
+      }
+    }
+  }
+
+  private async readPref(key: string): Promise<string> {
+    if (this.prefs === null) {
+      return '';
+    }
+    try {
+      const value: preferences.ValueType = await this.prefs.get(key, '');
+      if (typeof value === 'string') {
+        return value;
+      }
+    } catch (err) {
+      // 读取失败按空串处理
+    }
+    return '';
+  }
+
+  private async saveTokens(access: string, refresh: string): Promise<void> {
+    this.accessToken = access;
+    if (refresh !== '') {
+      this.refreshToken = refresh;
+    }
+    if (this.prefs !== null) {
+      try {
+        await this.prefs.put('accessToken', this.accessToken);
+        await this.prefs.put('refreshToken', this.refreshToken);
+        await this.prefs.flush();
+      } catch (err) {
+        // 忽略保存 token 失败
+      }
+    }
+  }
+
+  /* -------------------------- 底层 HTTP -------------------------- */
+
+  private toHeaderMap(header: Object): Record<string, string> {
+    const map: Record<string, string> = {};
+    const rec: Record<string, Object> = header as Record<string, Object>;
+    const keys: string[] = Object.keys(rec);
+    for (const key of keys) {
+      map[key.toLowerCase()] = String(rec[key]);
+    }
+    return map;
+  }
+
+  private async send(method: http.RequestMethod, path: string, body: Object | null, auth: boolean,
+    extra: Record<string, string> | null): Promise<RawResponse> {
+    const request: http.HttpRequest = http.createHttp();
+    try {
+      const headers: Record<string, string> = {
+        'Origin': WEB_ORIGIN,
+        'Referer': WEB_ORIGIN + '/',
+        'User-Agent': WEB_UA,
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+        'Content-Type': 'application/json'
+      };
+      if (auth && this.accessToken !== '') {
+        headers['x-jike-access-token'] = this.accessToken;
+      }
+      if (extra !== null) {
+        const extraKeys: string[] = Object.keys(extra);
+        for (const k of extraKeys) {
+          headers[k] = extra[k];
+        }
+      }
+      const options: http.HttpRequestOptions = {
+        method: method,
+        header: headers,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 15000,
+        readTimeout: 20000
+      };
+      if (body !== null) {
+        options.extraData = JSON.stringify(body);
+      }
+      const response: http.HttpResponse = await request.request(BASE_URL + path, options);
+      let text: string = '';
+      if (typeof response.result === 'string') {
+        text = response.result;
+      }
+      const status: number = Number(response.responseCode);
+      return {
+        status: status,
+        text: text,
+        headers: this.toHeaderMap(response.header)
+      };
+    } catch (err) {
+      const error: Error = err as Error;
+      throw new Error('网络请求失败：' + (error.message !== undefined ? error.message : '未知错误'));
+    } finally {
+      request.destroy();
+    }
+  }
+
+  private parseObject(text: string): Object {
+    try {
+      return JSON.parse(text) as Object;
+    } catch (err) {
+      const empty: Record<string, Object> = {};
+      return empty;
+    }
+  }
+
+  private errorMessage(response: RawResponse): string {
+    const root: Object = this.parseObject(response.text);
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    const keys: string[] = ['error', 'message', 'toast', 'errorMessage'];
+    for (const key of keys) {
+      const value: Object = rec[key];
+      if (typeof value === 'string' && (value as string).trim() !== '') {
+        return value as string;
+      }
+    }
+    const data: Object = rec['data'];
+    if (data !== undefined && data !== null && !Array.isArray(data)) {
+      const dataRec: Record<string, Object> = data as Record<string, Object>;
+      const keys2: string[] = ['error', 'message'];
+      for (const key of keys2) {
+        const value2: Object = dataRec[key];
+        if (typeof value2 === 'string' && (value2 as string).trim() !== '') {
+          return value2 as string;
+        }
+      }
+    }
+    return 'HTTP ' + response.status;
+  }
+
+  private ensureOk(response: RawResponse): void {
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(this.errorMessage(response));
+    }
+    const root: Object = this.parseObject(response.text);
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    if (rec['success'] === false) {
+      throw new Error(this.errorMessage(response));
+    }
+  }
+
+  private async authed(method: http.RequestMethod, path: string, body: Object | null): Promise<RawResponse> {
+    let response: RawResponse = await this.send(method, path, body, true, null);
+    if (response.status === 401) {
+      if (this.refreshToken !== '') {
+        const ok: boolean = await this.refreshOnce();
+        if (ok) {
+          response = await this.send(method, path, body, true, null);
+        }
+      }
+      if (response.status === 401) {
+        throw new Error('登录已失效，请到「我 → 设置」退出登录后重新登录');
+      }
+    }
+    return response;
+  }
+
+  // 多个请求同时 401 时只发起一次 refresh，避免 refresh token 轮换导致并发续期互相覆盖
+  private async refreshOnce(): Promise<boolean> {
+    if (this.refreshPromise !== null) {
+      return this.refreshPromise;
+    }
+    const p: Promise<boolean> = this.refresh().then((ok: boolean) => {
+      this.refreshPromise = null;
+      return ok;
+    }).catch(() => {
+      this.refreshPromise = null;
+      return false;
+    });
+    this.refreshPromise = p;
+    return p;
+  }
+
+  private async refresh(): Promise<boolean> {
+    const gen: number = this.sessionGen;
+    const extra: Record<string, string> = {
+      'x-jike-refresh-token': this.refreshToken,
+      'x-jike-access-token': ''
+    };
+    const response: RawResponse = await this.send(http.RequestMethod.POST, '/app_auth_tokens.refresh', EMPTY_BODY, false, extra);
+    if (gen !== this.sessionGen) {
+      return false;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      return false;
+    }
+    let access: string = response.headers['x-jike-access-token'];
+    let refresh: string = response.headers['x-jike-refresh-token'];
+    if (access === undefined || access === '') {
+      const root: Object = this.parseObject(response.text);
+      access = this.readTokenFromBody(root, 'x-jike-access-token');
+      if (access === '') {
+        access = this.readTokenFromBody(root, 'accessToken');
+      }
+      refresh = this.readTokenFromBody(root, 'x-jike-refresh-token');
+      if (refresh === '') {
+        refresh = this.readTokenFromBody(root, 'refreshToken');
+      }
+    }
+    if (access === undefined || access === '') {
+      return false;
+    }
+    await this.saveTokens(access, refresh !== undefined ? refresh : '');
+    return true;
+  }
+
+  private readTokenFromBody(root: Object, name: string): string {
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    let value: Object = rec[name];
+    if (value === undefined || value === null) {
+      const data: Object = rec['data'];
+      if (data !== undefined && data !== null && !Array.isArray(data)) {
+        const dataRec: Record<string, Object> = data as Record<string, Object>;
+        value = dataRec[name];
+        if (value === undefined || value === null) {
+          const data2: Object = dataRec['data'];
+          if (data2 !== undefined && data2 !== null && !Array.isArray(data2)) {
+            value = (data2 as Record<string, Object>)[name];
+          }
+        }
+      }
+    }
+    if (typeof value === 'string') {
+      return value as string;
+    }
+    return '';
+  }
+
+  private extractObjectList(root: Object): Object[] {
+    if (Array.isArray(root)) {
+      return root as Object[];
+    }
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    const data: Object = rec['data'];
+    if (data !== undefined && data !== null) {
+      if (Array.isArray(data)) {
+        return data as Object[];
+      }
+      const dataRec: Record<string, Object> = data as Record<string, Object>;
+      const inside: Object = dataRec['data'];
+      if (inside !== undefined && inside !== null && Array.isArray(inside)) {
+        return inside as Object[];
+      }
+    }
+    return [];
+  }
+
+  private extractLoadMoreKey(root: Object): Object | null {
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    const key: Object = rec['loadMoreKey'];
+    if (key !== undefined && key !== null) {
+      return key;
+    }
+    const data: Object = rec['data'];
+    if (data !== undefined && data !== null && !Array.isArray(data)) {
+      const dataRec: Record<string, Object> = data as Record<string, Object>;
+      const key2: Object = dataRec['loadMoreKey'];
+      if (key2 !== undefined && key2 !== null) {
+        return key2;
+      }
+    }
+    return null;
+  }
+
+  private extractUser(root: Object): ApiUser | null {
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    const direct: Object = rec['user'];
+    if (direct !== undefined && direct !== null && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct as ApiUser;
+    }
+    const data: Object = rec['data'];
+    if (data !== undefined && data !== null) {
+      if (Array.isArray(data)) {
+        const list: Object[] = data as Object[];
+        if (list.length > 0 && typeof list[0] === 'object' && list[0] !== null) {
+          return this.extractUser(list[0] as Object);
+        }
+      } else {
+        const dataRec: Record<string, Object> = data as Record<string, Object>;
+        const nested: Object = dataRec['user'];
+        if (nested !== undefined && nested !== null && typeof nested === 'object' && !Array.isArray(nested)) {
+          return nested as ApiUser;
+        }
+        if (dataRec['username'] !== undefined || dataRec['screenName'] !== undefined || dataRec['id'] !== undefined) {
+          return dataRec as ApiUser;
+        }
+      }
+    }
+    if (rec['username'] !== undefined || rec['screenName'] !== undefined) {
+      return rec as ApiUser;
+    }
+    return null;
+  }
+
+  private extractPost(root: Object): ApiPost | null {
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    const data: Object = rec['data'];
+    if (data !== undefined && data !== null && !Array.isArray(data)) {
+      const dataRec: Record<string, Object> = data as Record<string, Object>;
+      if (dataRec['id'] !== undefined) {
+        return dataRec as ApiPost;
+      }
+    }
+    if (rec['id'] !== undefined) {
+      return rec as ApiPost;
+    }
+    return null;
+  }
+
+  /* -------------------------- 登录 -------------------------- */
+
+  async createLoginSession(): Promise<string> {
+    const response: RawResponse = await this.send(http.RequestMethod.POST, '/sessions.create', EMPTY_BODY, false, null);
+    this.ensureOk(response);
+    const root: Record<string, Object> = this.parseObject(response.text) as Record<string, Object>;
+    const uuid: Object = root['uuid'];
+    if (typeof uuid !== 'string' || (uuid as string) === '') {
+      throw new Error('登录会话返回异常');
+    }
+    return uuid as string;
+  }
+
+  /* -------------------------- 手机号验证码登录 -------------------------- */
+
+  // 发送短信验证码：POST /1.0/users/getSmsCode { action: "PHONE_MIX_LOGIN", areaCode, mobilePhoneNumber }
+  async sendSmsCode(areaCode: string, mobile: string): Promise<void> {
+    const body: Record<string, Object> = {
+      'action': 'PHONE_MIX_LOGIN',
+      'areaCode': areaCode,
+      'mobilePhoneNumber': mobile
+    };
+    const response: RawResponse = await this.send(http.RequestMethod.POST, '/1.0/users/getSmsCode', body, false, null);
+    this.ensureOk(response);
+  }
+
+  // 手机号 + 验证码登录：POST /1.0/users/mixLoginWithPhone { areaCode, mobilePhoneNumber, smsCode }
+  // 令牌在响应头 x-jike-access-token / x-jike-refresh-token 中，兼容从响应体读取
+  async loginWithSmsCode(areaCode: string, mobile: string, smsCode: string): Promise<void> {
+    const body: Record<string, Object> = {
+      'areaCode': areaCode,
+      'mobilePhoneNumber': mobile,
+      'smsCode': smsCode
+    };
+    const extra: Record<string, string> = { 'x-jike-access-token': '' };
+    const response: RawResponse = await this.send(http.RequestMethod.POST, '/1.0/users/mixLoginWithPhone', body, false, extra);
+    this.ensureOk(response);
+    let access: string = response.headers['x-jike-access-token'];
+    let refresh: string = response.headers['x-jike-refresh-token'];
+    if (access === undefined || access === '') {
+      const root: Object = this.parseObject(response.text);
+      access = this.readTokenFromBody(root, 'x-jike-access-token');
+      if (access === '') {
+        access = this.readTokenFromBody(root, 'accessToken');
+      }
+      if (refresh === undefined || refresh === '') {
+        refresh = this.readTokenFromBody(root, 'x-jike-refresh-token');
+      }
+      if (refresh === undefined || refresh === '') {
+        refresh = this.readTokenFromBody(root, 'refreshToken');
+      }
+    }
+    if (access === undefined || access === '') {
+      throw new Error('登录成功但未取到访问令牌');
+    }
+    await this.saveTokens(access, refresh !== undefined ? refresh : '');
+  }
+  async awaitLogin(uuid: string): Promise<LoginWaitResult> {
+    const path: string = '/sessions.wait_for_confirmation?uuid=' + encodeURIComponent(uuid);
+    const response: RawResponse = await this.send(http.RequestMethod.GET, path, null, false, null);
+    if (response.status === 200) {
+      let access: string = response.headers['x-jike-access-token'];
+      let refresh: string = response.headers['x-jike-refresh-token'];
+      if (access === undefined || access === '') {
+        const root: Object = this.parseObject(response.text);
+        access = this.readTokenFromBody(root, 'x-jike-access-token');
+        if (access === '') {
+          access = this.readTokenFromBody(root, 'accessToken');
+        }
+        refresh = this.readTokenFromBody(root, 'x-jike-refresh-token');
+        if (refresh === '') {
+          refresh = this.readTokenFromBody(root, 'refreshToken');
+        }
+      }
+      if (access === undefined || access === '') {
+        return { state: 'error', message: '确认成功但未取到访问令牌' };
+      }
+      await this.saveTokens(access, refresh !== undefined ? refresh : '');
+      return { state: 'confirmed', message: '登录成功' };
+    }
+    if (response.status === 400) {
+      return { state: 'pending', message: '等待扫码确认' };
+    }
+    if (response.status === 404 || response.status === 410) {
+      return { state: 'expired', message: '二维码已过期，请重新生成' };
+    }
+    return { state: 'error', message: this.errorMessage(response) };
+  }
+
+  /* -------------------------- 用户 -------------------------- */
+
+  async getProfile(username: string = ''): Promise<UserUi> {
+    // 与官方 Web 端一致：始终携带 username 参数（空串表示当前登录用户），否则部分字段可能不返回
+    const path: string = '/1.0/users/profile?username=' + encodeURIComponent(username);
+    const response: RawResponse = await this.authed(http.RequestMethod.GET, path, null);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const user: ApiUser | null = this.extractUser(root);
+    if (user === null) {
+      throw new Error('获取用户资料失败');
+    }
+    return toUserUi(user);
+  }
+
+  /* -------------------------- 动态流 -------------------------- */
+
+  async getFollowingFeed(limit: number = 20, loadMoreKey: Object | null = null): Promise<FeedPage> {
+    const body: Record<string, Object> = { 'limit': limit };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/personalUpdate/followingUpdates', body);
+    this.ensureOk(response);
+    return this.parseFeedPage(response.text, limit);
+  }
+
+  async getUserPosts(username: string, limit: number = 20, loadMoreKey: Object | null = null): Promise<FeedPage> {
+    const body: Record<string, Object> = { 'username': username, 'limit': limit };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/personalUpdate/single', body);
+    this.ensureOk(response);
+    return this.parseFeedPage(response.text, limit);
+  }
+
+  async getTopicFeed(topicId: string, limit: number = 20, loadMoreKey: Object | null = null): Promise<FeedPage> {
+    const body: Record<string, Object> = { 'topicId': topicId, 'limit': limit };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    let response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/topics/tabs/square/feed', body);
+    if (response.status < 200 || response.status >= 300) {
+      response = await this.authed(http.RequestMethod.POST, '/1.0/topics/tabs/selected/feed', body);
+    }
+    this.ensureOk(response);
+    return this.parseFeedPage(response.text, limit);
+  }
+
+  // 动态广场推荐流：各圈子/板块混合推荐，按 loadMoreKey 翻页
+  async getRecommendFeed(limit: number = 20, loadMoreKey: Object | null = null): Promise<FeedPage> {
+    const body: Record<string, Object> = { 'limit': limit, 'trigger': 'auto' };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/recommendFeed/list', body);
+    this.ensureOk(response);
+    return this.parseFeedPage(response.text, limit);
+  }
+
+  private parseFeedPage(text: string, limit: number): FeedPage {
+    const root: Object = this.parseObject(text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const posts: ApiPost[] = [];
+    for (const item of rawItems) {
+      const post: ApiPost = item as ApiPost;
+      if (isPostLike(post)) {
+        posts.push(post);
+        if (posts.length >= limit) {
+          break;
+        }
+      }
+    }
+    return { posts: posts, loadMoreKey: this.extractLoadMoreKey(root) };
+  }
+
+  async getPostDetail(id: string): Promise<PostUi> {
+    const path: string = '/1.0/originalPosts/get?id=' + encodeURIComponent(id);
+    const response: RawResponse = await this.authed(http.RequestMethod.GET, path, null);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const post: ApiPost | null = this.extractPost(root);
+    if (post === null) {
+      throw new Error('未找到该动态');
+    }
+    return toPostUi(post);
+  }
+
+  async getComments(postId: string, loadMoreKey: Object | null = null): Promise<CommentPage> {
+    const body: Record<string, Object> = {
+      'targetType': 'ORIGINAL_POST',
+      'targetId': postId,
+      'order': 'LIKES',
+      'limit': 20
+    };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/comments/listPrimary', body);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const comments: CommentUi[] = [];
+    for (const item of rawItems) {
+      comments.push(toCommentUi(item as ApiComment));
+    }
+    return { comments: comments, loadMoreKey: this.extractLoadMoreKey(root) };
+  }
+
+  async likePost(id: string, like: boolean): Promise<void> {
+    const path: string = like ? '/1.0/originalPosts/like' : '/1.0/originalPosts/unlike';
+    const body: Record<string, Object> = { 'id': id };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, path, body);
+    this.ensureOk(response);
+  }
+
+  // 评论点赞 / 取消点赞：POST /1.0/comments/like|unlike { targetType, id: commentId }
+  async likeComment(commentId: string, like: boolean): Promise<void> {
+    const path: string = like ? '/1.0/comments/like' : '/1.0/comments/unlike';
+    const body: Record<string, Object> = { 'targetType': 'ORIGINAL_POST', 'id': commentId };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, path, body);
+    this.ensureOk(response);
+  }
+
+  async createPost(content: string, topicId: string): Promise<void> {
+    const emptyKeys: string[] = [];
+    const body: Record<string, Object> = {
+      'content': content,
+      'pictureKeys': emptyKeys,
+      'syncToPersonalUpdate': true
+    };
+    if (topicId !== '') {
+      body['submitToTopic'] = topicId;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/originalPosts/create', body);
+    this.ensureOk(response);
+  }
+
+  // 转发动态：可选配文 content；targetType 为 ORIGINAL_POST 或 REPOST（转发一条转发）
+  async repostPost(targetId: string, content: string, targetType: string = 'ORIGINAL_POST'): Promise<void> {
+    const body: Record<string, Object> = {
+      'content': content,
+      'syncComment': false,
+      'targetId': targetId,
+      'targetType': targetType
+    };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/reposts/add', body);
+    this.ensureOk(response);
+  }
+
+  async addComment(postId: string, content: string): Promise<void> {
+    const emptyKeys: string[] = [];
+    const body: Record<string, Object> = {
+      'targetType': 'ORIGINAL_POST',
+      'targetId': postId,
+      'content': content,
+      'syncToPersonalUpdates': false,
+      'pictureKeys': emptyKeys,
+      'force': false
+    };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/comments/add', body);
+    this.ensureOk(response);
+  }
+
+  /* -------------------------- 搜索 -------------------------- */
+
+  async search(keyword: string): Promise<SearchResultUi> {
+    const body: Record<string, Object> = { 'keyword': keyword, 'limit': 20 };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/search/integrate', body);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const posts: PostUi[] = [];
+    const users: UserUi[] = [];
+    const topicUis: TopicUi[] = [];
+    for (const item of rawItems) {
+      const rec: Record<string, Object> = item as Record<string, Object>;
+      const rawType: Object = rec['type'];
+      const type: string = typeof rawType === 'string' ? rawType as string : '';
+      if (type === 'ORIGINAL_POST' || type === 'REPOST') {
+        posts.push(toPostUi(item as ApiPost));
+      } else if (type === 'USER') {
+        users.push(toUserUi(item as ApiUser));
+      } else if (type === 'TOPIC') {
+        topicUis.push(toTopicUi(item as ApiTopic));
+      }
+    }
+    return { posts: posts, users: users, topics: topicUis };
+  }
+
+  /* -------------------------- 通知 -------------------------- */
+
+  async getNotifications(limit: number = 20, loadMoreKey: Object | null = null): Promise<NoticePage> {
+    const body: Record<string, Object> = { 'limit': limit };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/notifications/list', body);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const items: NoticeUi[] = [];
+    for (const item of rawItems) {
+      items.push(toNoticeUi(item as ApiNotification));
+    }
+    return { items: items, loadMoreKey: this.extractLoadMoreKey(root) };
+  }
+
+  async getUnreadCount(): Promise<number> {
+    const response: RawResponse = await this.authed(http.RequestMethod.GET, '/1.0/notifications/unread', null);
+    if (response.status < 200 || response.status >= 300) {
+      return 0;
+    }
+    const root: Record<string, Object> = this.parseObject(response.text) as Record<string, Object>;
+    const data: Object = root['data'];
+    if (typeof data === 'number') {
+      return data as number;
+    }
+    if (typeof data === 'object' && data !== null) {
+      const dataRec: Record<string, Object> = data as Record<string, Object>;
+      const inner: Object = dataRec['data'];
+      if (typeof inner === 'number') {
+        return inner as number;
+      }
+      const count: Object = dataRec['count'];
+      if (typeof count === 'number') {
+        return count as number;
+      }
+    }
+    const count2: Object = root['count'];
+    if (typeof count2 === 'number') {
+      return count2 as number;
+    }
+    return 0;
+  }
+
+  /* ------------------------------ 用户状态（Story） ------------------------------ */
+
+  async getFollowingStories(): Promise<StoryGroupUi[]> {
+    const response: RawResponse = await this.authed(http.RequestMethod.GET, '/1.0/stories/followingFeed', null);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const groups: StoryGroupUi[] = [];
+    for (const item of rawItems) {
+      const rec: Record<string, Object> = item as Record<string, Object>;
+      const rawUser: Object = rec['user'];
+      if (rawUser === undefined || rawUser === null) {
+        continue;
+      }
+      const user: ApiUser = rawUser as ApiUser;
+      const username: string = user.username !== undefined && user.username !== null ? user.username : '';
+      if (username === '') {
+        continue;
+      }
+      try {
+        const stories: StoryUi[] = await this.getUserStories(username);
+        if (stories.length > 0) {
+          groups.push(toStoryGroupUi(user, stories));
+        }
+      } catch (err) {
+        // 单个用户状态读取失败时继续加载其他人的状态
+      }
+    }
+    groups.sort((a: StoryGroupUi, b: StoryGroupUi): number => {
+      const ta: number = Date.parse(a.latestAt);
+      const tb: number = Date.parse(b.latestAt);
+      if (!isNaN(ta) && !isNaN(tb) && ta !== tb) {
+        return tb - ta;
+      }
+      if (a.latestAt === b.latestAt) {
+        return 0;
+      }
+      return a.latestAt < b.latestAt ? 1 : -1;
+    });
+    return groups;
+  }
+
+  async getUserStories(username: string): Promise<StoryUi[]> {
+    if (username.trim() === '') {
+      return [];
+    }
+    const path: string = '/1.0/stories/listUserStories?username=' + encodeURIComponent(username);
+    const response: RawResponse = await this.authed(http.RequestMethod.GET, path, null);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const stories: StoryUi[] = [];
+    for (const item of rawItems) {
+      const story: ApiStory = item as ApiStory;
+      if (story.id !== undefined && story.id !== null && story.id !== '') {
+        const ui: StoryUi = toStoryUi(story);
+        if (ui.imageUrl !== '') {
+          stories.push(ui);
+        }
+      }
+    }
+    return stories;
+  }
+
+  async markStoryRead(storyId: string): Promise<void> {
+    if (storyId === '') {
+      return;
+    }
+    const body: Record<string, Object> = {
+      'id': storyId,
+      'type': 'STORY'
+    };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/stories/read', body);
+    this.ensureOk(response);
+  }
+
+  async createStory(pictureKey: string, text: string): Promise<void> {
+    if (pictureKey === '') {
+      throw new Error('图片尚未上传完成');
+    }
+    const labels: string[] = [];
+    const trimmed: string = text.trim();
+    if (trimmed !== '') {
+      labels.push(trimmed);
+    }
+    const silentIds: string[] = [];
+    const body: Record<string, Object> = {
+      'pictureKey': pictureKey,
+      'isPrivate': false,
+      'textLabels': labels,
+      'silentMentionUserIds': silentIds
+    };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/stories/add', body);
+    this.ensureOk(response);
+  }
+
+  private async sendUploadToken(): Promise<RawResponse> {
+    const requestHandle: http.HttpRequest = http.createHttp();
+    try {
+      const headers: Record<string, string> = {
+        'Origin': WEB_ORIGIN,
+        'Referer': WEB_ORIGIN + '/',
+        'User-Agent': WEB_UA,
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'zh-CN,zh;q=0.9'
+      };
+      if (this.accessToken !== '') {
+        headers['x-jike-access-token'] = this.accessToken;
+      }
+      const options: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        header: headers,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 15000,
+        readTimeout: 20000
+      };
+      const response: http.HttpResponse = await requestHandle.request(
+        'https://upload.ruguoapp.com/token?bucket=jike&uploadType=PIC', options);
+      let text: string = '';
+      if (typeof response.result === 'string') {
+        text = response.result;
+      }
+      return {
+        status: Number(response.responseCode),
+        text: text,
+        headers: this.toHeaderMap(response.header)
+      };
+    } catch (err) {
+      const error: Error = err as Error;
+      throw new Error('获取上传凭证失败：' + (error.message !== undefined ? error.message : '未知错误'));
+    } finally {
+      requestHandle.destroy();
+    }
+  }
+
+  async getUploadToken(): Promise<string> {
+    let response: RawResponse = await this.sendUploadToken();
+    if (response.status === 401) {
+      const ok: boolean = await this.refreshOnce();
+      if (ok) {
+        response = await this.sendUploadToken();
+      }
+    }
+    if (response.status === 401) {
+      throw new Error('登录已失效，请到「我 → 设置」退出登录后重新登录');
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(this.errorMessage(response));
+    }
+    const root: Object = this.parseObject(response.text);
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    let token: Object = rec['uptoken'];
+    if (token === undefined || token === null) {
+      const data: Object = rec['data'];
+      if (data !== undefined && data !== null && !Array.isArray(data)) {
+        token = (data as Record<string, Object>)['uptoken'];
+      }
+    }
+    if (typeof token === 'string' && token !== '') {
+      return token;
+    }
+    throw new Error('未获取到图片上传凭证');
+  }
+
+  private asciiBytes(text: string): Uint8Array {
+    const bytes: Uint8Array = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      bytes[i] = text.charCodeAt(i) & 0xFF;
+    }
+    return bytes;
+  }
+
+  // 发布状态：取七牛上传凭证，读取所选图片字节，按七牛标准 multipart 表单上传并取回文件 key
+  async uploadStoryImage(uri: string): Promise<string> {
+    if (uri === '') {
+      throw new Error('未选择图片');
+    }
+    const uploadToken: string = await this.getUploadToken();
+    let fileBytes: Uint8Array = new Uint8Array(0);
+    let srcFile: fs.File | null = null;
+    try {
+      srcFile = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      const size: number = fs.statSync(srcFile.fd).size;
+      if (size <= 0) {
+        throw new Error('所选图片为空，请换一张图片');
+      }
+      if (size > 20 * 1024 * 1024) {
+        throw new Error('图片过大，请选择 20MB 以内的图片');
+      }
+      const fileBuffer: ArrayBuffer = new ArrayBuffer(size);
+      const readLen: number = fs.readSync(srcFile.fd, fileBuffer);
+      if (readLen <= 0) {
+        throw new Error('读取所选图片失败，请换一张图片');
+      }
+      fileBytes = new Uint8Array(fileBuffer, 0, readLen);
+    } catch (err) {
+      const e: Error = err as Error;
+      if (e.message !== undefined &&
+        (e.message.indexOf('所选图片') >= 0 || e.message.indexOf('图片过大') >= 0 || e.message.indexOf('读取所选图片失败') >= 0)) {
+        throw e;
+      }
+      throw new Error('读取所选图片失败，请换一张图片重试');
+    } finally {
+      if (srcFile !== null) {
+        try {
+          fs.closeSync(srcFile);
+        } catch (err) {
+          // 忽略关闭文件失败
+        }
+      }
+    }
+
+    const boundary: string = '----JikeHarmonyStory' + Date.now();
+    const prefix: string = '--' + boundary + '\r\n' +
+      'Content-Disposition: form-data; name="token"\r\n\r\n' +
+      uploadToken + '\r\n' +
+      '--' + boundary + '\r\n' +
+      'Content-Disposition: form-data; name="file"; filename="story.jpg"\r\n' +
+      'Content-Type: image/jpeg\r\n\r\n';
+    const suffix: string = '\r\n--' + boundary + '--\r\n';
+    const prefixBytes: Uint8Array = this.asciiBytes(prefix);
+    const suffixBytes: Uint8Array = this.asciiBytes(suffix);
+    const bodyBytes: Uint8Array = new Uint8Array(prefixBytes.length + fileBytes.length + suffixBytes.length);
+    bodyBytes.set(prefixBytes, 0);
+    bodyBytes.set(fileBytes, prefixBytes.length);
+    bodyBytes.set(suffixBytes, prefixBytes.length + fileBytes.length);
+
+    const requestHandle: http.HttpRequest = http.createHttp();
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'multipart/form-data; boundary=' + boundary,
+        'Accept': 'application/json, text/plain, */*',
+        'User-Agent': WEB_UA
+      };
+      const options: http.HttpRequestOptions = {
+        method: http.RequestMethod.POST,
+        header: headers,
+        extraData: bodyBytes.buffer as ArrayBuffer,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 15000,
+        readTimeout: 60000
+      };
+      const response: http.HttpResponse = await requestHandle.request('https://upload.qiniup.com', options);
+      const status: number = Number(response.responseCode);
+      let text: string = '';
+      if (typeof response.result === 'string') {
+        text = response.result;
+      }
+      if (status < 200 || status >= 300) {
+        const root: Record<string, Object> = this.parseObject(text) as Record<string, Object>;
+        const errMsg: Object = root['error'];
+        throw new Error('图片上传失败' + (typeof errMsg === 'string' && errMsg !== '' ? '：' + (errMsg as string) : ''));
+      }
+      const root: Record<string, Object> = this.parseObject(text) as Record<string, Object>;
+      const key: Object = root['key'];
+      if (typeof key === 'string' && key !== '') {
+        return key;
+      }
+      throw new Error('图片上传结果缺少文件标识');
+    } catch (err) {
+      const e: Error = err as Error;
+      if (e.message !== undefined && e.message.indexOf('图片上传') >= 0) {
+        throw e;
+      }
+      throw new Error('图片上传失败：' + (e.message !== undefined ? e.message : '未知错误'));
+    } finally {
+      requestHandle.destroy();
+    }
+  }
+}

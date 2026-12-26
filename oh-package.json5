@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.0.0",
+  "description": "jikémon：即刻（Jike）非官方 HarmonyOS 第三方客户端",
+  "dependencies": {},
+  "devDependencies": {},
+  "license": "MIT"
+}

@@ -1,0 +1,455 @@
+import {
+  ApiComment,
+  ApiImage,
+  ApiNotification,
+  ApiPost,
+  ApiStory,
+  ApiStoryPicture,
+  ApiTopic,
+  ApiUser,
+  CommentUi,
+  NoticeUi,
+  PostUi,
+  StoryGroupUi,
+  StoryUi,
+  TopicUi,
+  UserUi
+} from './Models';
+import { formatRelativeTime } from '../util/TimeUtil';
+
+function textOr(value: string | undefined | null, fallback: string = ''): string {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  return value;
+}
+
+function numberOr(value: number | undefined | null, fallback: number = 0): number {
+  if (value === undefined || value === null) {
+    return fallback;
+  }
+  return value;
+}
+
+export function pickImageUrl(image: ApiImage | undefined | null): string {
+  if (image === undefined || image === null) {
+    return '';
+  }
+  const pic: string = textOr(image.picUrl);
+  if (pic !== '') {
+    return pic;
+  }
+  const middle: string = textOr(image.middlePicUrl);
+  if (middle !== '') {
+    return middle;
+  }
+  return textOr(image.thumbnailUrl);
+}
+
+export function toUserUi(user: ApiUser | undefined | null): UserUi {
+  if (user === undefined || user === null) {
+    return {
+      id: '',
+      username: '',
+      screenName: '',
+      bio: '',
+      followingCount: 0,
+      followerCount: 0,
+      postCount: 0,
+      verified: false,
+      avatarUrl: ''
+    };
+  }
+  const uid: string = textOr(user.id);
+  const username: string = textOr(user.username);
+  let fallbackName: string = '即友';
+  if (username !== '' && username !== uid && !/^[+0-9*]+$/.test(username) && !/^[0-9a-fA-F-]{16,}$/.test(username)) {
+    fallbackName = username;
+  }
+  const screenName: string = textOr(user.screenName, textOr(user.nickname, fallbackName));
+  let following: number = numberOr(user.followingCount);
+  if (following === 0 && user.statsCount !== undefined && user.statsCount !== null) {
+    following = numberOr(user.statsCount.followingCount);
+  }
+  let follower: number = numberOr(user.followerCount, numberOr(user.followersCount));
+  if (follower === 0 && user.statsCount !== undefined && user.statsCount !== null) {
+    follower = numberOr(user.statsCount.followedCount);
+  }
+  let posts: number = numberOr(user.postCount);
+  if (posts === 0 && user.statsCount !== undefined && user.statsCount !== null) {
+    posts = numberOr(user.statsCount.postCount);
+  }
+  let avatarUrl: string = pickImageUrl(user.avatarImage);
+  if (avatarUrl === '') {
+    avatarUrl = textOr(user.profileImageUrl);
+  }
+  return {
+    id: uid,
+    username: username,
+    screenName: screenName,
+    bio: textOr(user.bio, textOr(user.briefIntro)),
+    followingCount: following,
+    followerCount: follower,
+    postCount: posts,
+    verified: user.verified === true || user.isVerified === true,
+    avatarUrl: avatarUrl
+  };
+}
+
+export function toTopicUi(topic: ApiTopic | undefined | null): TopicUi {
+  if (topic === undefined || topic === null) {
+    return {
+      id: '',
+      content: '',
+      briefIntro: '',
+      followersCount: 0,
+      postsCount: 0
+    };
+  }
+  return {
+    id: textOr(topic.id),
+    content: textOr(topic.content),
+    briefIntro: textOr(topic.briefIntro),
+    followersCount: numberOr(topic.followersCount),
+    postsCount: numberOr(topic.postsCount)
+  };
+}
+
+export function isPostLike(post: ApiPost): boolean {
+  const id: string = textOr(post.id);
+  if (id === '') {
+    return false;
+  }
+  return post.type === 'ORIGINAL_POST' || post.type === 'REPOST';
+}
+
+export function toPostUi(post: ApiPost): PostUi {
+  const type: string = textOr(post.type, 'ORIGINAL_POST');
+  const content: string = textOr(post.content);
+  const createdAt: string = textOr(post.createdAt, textOr(post.actionTime));
+
+  let authorName: string = '';
+  let authorUsername: string = '';
+  let avatarUrl: string = '';
+  if (post.user !== undefined && post.user !== null) {
+    const uid: string = textOr(post.user.id);
+    const uname: string = textOr(post.user.username);
+    authorUsername = uname !== '' ? uname : uid;
+    let fallbackName: string = '即友';
+    if (uname !== '' && uname !== uid && !/^[+0-9*]+$/.test(uname) && !/^[0-9a-fA-F-]{16,}$/.test(uname)) {
+      fallbackName = uname;
+    }
+    authorName = textOr(post.user.screenName, textOr(post.user.nickname, fallbackName));
+    avatarUrl = pickImageUrl(post.user.avatarImage);
+    if (avatarUrl === '') {
+      avatarUrl = textOr(post.user.profileImageUrl);
+    }
+  }
+
+  let topicId: string = '';
+  let topicName: string = '';
+  if (post.topic !== undefined && post.topic !== null) {
+    topicId = textOr(post.topic.id);
+    topicName = textOr(post.topic.content);
+  }
+
+  const imageUrls: string[] = [];
+  if (post.pictures !== undefined && post.pictures !== null) {
+    for (const pic of post.pictures) {
+      const url: string = pickImageUrl(pic);
+      if (url !== '') {
+        imageUrls.push(url);
+      }
+    }
+  }
+
+  let targetAuthorName: string = '';
+  let targetContent: string = '';
+  const targetImageUrls: string[] = [];
+  if (post.target !== undefined && post.target !== null) {
+    const target: ApiPost = post.target;
+    if (target.user !== undefined && target.user !== null) {
+      targetAuthorName = textOr(target.user.screenName, textOr(target.user.nickname));
+    }
+    targetContent = textOr(target.content);
+    if (target.pictures !== undefined && target.pictures !== null) {
+      for (const pic of target.pictures) {
+        const url: string = pickImageUrl(pic);
+        if (url !== '') {
+          targetImageUrls.push(url);
+        }
+      }
+    }
+  }
+
+  let pinned: boolean = false;
+  if (post.pinned !== undefined && post.pinned !== null && post.pinned.personalUpdate === true) {
+    pinned = true;
+  }
+
+  let linkTitle: string = '';
+  let linkUrl: string = '';
+  if (post.linkInfo !== undefined && post.linkInfo !== null) {
+    linkTitle = textOr(post.linkInfo.title);
+    linkUrl = textOr(post.linkInfo.linkUrl);
+  }
+
+  return {
+    id: textOr(post.id),
+    type: type,
+    content: content,
+    createdAt: createdAt,
+    timeText: formatRelativeTime(createdAt),
+    authorName: authorName,
+    authorUsername: authorUsername,
+    avatarUrl: avatarUrl,
+    topicId: topicId,
+    topicName: topicName,
+    likeCount: numberOr(post.likeCount),
+    commentCount: numberOr(post.commentCount),
+    repostCount: numberOr(post.repostCount, numberOr(post.shareCount)),
+    liked: post.liked === true,
+    pinned: pinned,
+    imageUrls: imageUrls,
+    linkTitle: linkTitle,
+    linkUrl: linkUrl,
+    targetAuthorName: targetAuthorName,
+    targetContent: targetContent,
+    targetImageUrls: targetImageUrls
+  };
+}
+
+export function toCommentUi(comment: ApiComment): CommentUi {
+  let authorName: string = '即友';
+  let authorUsername: string = '';
+  let authorAvatar: string = '';
+  if (comment.user !== undefined && comment.user !== null) {
+    const uid: string = textOr(comment.user.id);
+    const uname: string = textOr(comment.user.username);
+    authorUsername = uname;
+    let fallbackName: string = '即友';
+    if (uname !== '' && uname !== uid && !/^[+0-9*]+$/.test(uname) && !/^[0-9a-fA-F-]{16,}$/.test(uname)) {
+      fallbackName = uname;
+    }
+    authorName = textOr(comment.user.screenName, textOr(comment.user.nickname, fallbackName));
+    authorAvatar = pickImageUrl(comment.user.avatarImage);
+    if (authorAvatar === '') {
+      authorAvatar = textOr(comment.user.profileImageUrl);
+    }
+  }
+  return {
+    id: textOr(comment.id),
+    content: textOr(comment.content),
+    timeText: formatRelativeTime(textOr(comment.createdAt)),
+    authorName: authorName,
+    authorUsername: authorUsername,
+    authorAvatar: authorAvatar,
+    likeCount: numberOr(comment.likeCount),
+    liked: comment.liked === true
+  };
+}
+
+export function toNoticeUi(notice: ApiNotification): NoticeUi {
+  const action = notice.actionItem !== undefined && notice.actionItem !== null ? notice.actionItem : null;
+  let actorName: string = '';
+  let actorAvatar: string = '';
+  // 真实接口把触发用户放在 actionItem.users 里（如点赞/评论/关注/打招呼）
+  if (action !== null && action.users !== undefined && action.users !== null && action.users.length > 0) {
+    const actor: ApiUser = action.users[0];
+    actorName = textOr(actor.screenName, textOr(actor.nickname));
+    actorAvatar = pickImageUrl(actor.avatarImage);
+    if (actorAvatar === '') {
+      actorAvatar = textOr(actor.profileImageUrl);
+    }
+    if (actorName !== '' && action.usersCount !== undefined && action.usersCount !== null && action.usersCount > 1) {
+      actorName = actorName + ' 等 ' + action.usersCount + ' 人';
+    }
+  }
+  // 兼容旧结构：user / actors / users
+  if (actorName === '' && notice.user !== undefined && notice.user !== null) {
+    actorName = textOr(notice.user.screenName, textOr(notice.user.nickname));
+    actorAvatar = pickImageUrl(notice.user.avatarImage);
+    if (actorAvatar === '') {
+      actorAvatar = textOr(notice.user.profileImageUrl);
+    }
+  }
+  if (actorName === '' && notice.actors !== undefined && notice.actors !== null && notice.actors.length > 0) {
+    const actor2: ApiUser = notice.actors[0];
+    actorName = textOr(actor2.screenName, textOr(actor2.nickname));
+    actorAvatar = pickImageUrl(actor2.avatarImage);
+    if (actorAvatar === '') {
+      actorAvatar = textOr(actor2.profileImageUrl);
+    }
+  }
+  if (actorName === '' && notice.users !== undefined && notice.users !== null && notice.users.length > 0) {
+    const actor3: ApiUser = notice.users[0];
+    actorName = textOr(actor3.screenName, textOr(actor3.nickname));
+    actorAvatar = pickImageUrl(actor3.avatarImage);
+    if (actorAvatar === '') {
+      actorAvatar = textOr(actor3.profileImageUrl);
+    }
+  }
+
+  let targetId: string = '';
+  let targetText: string = '';
+  let targetImageUrl: string = '';
+  if (notice.referenceItem !== undefined && notice.referenceItem !== null) {
+    const ref = notice.referenceItem;
+    targetId = textOr(ref.id);
+    targetText = textOr(ref.content);
+    targetImageUrl = textOr(ref.referenceImageUrl);
+  }
+
+  const rawType: string = textOr(notice.type);
+  const actionType: string = action !== null ? textOr(action.type) : '';
+  let actionText: string = '有新消息';
+  if (rawType.indexOf('CURIOSITY_MENTION_ME_ANSWER') >= 0) {
+    actionText = '在问题下提到了你';
+  } else if (rawType.indexOf('AVATAR_GREET') >= 0 || actionType === 'AVATAR_GREET') {
+    actionText = '和你打了招呼';
+  } else if (rawType.indexOf('FOLLOW') >= 0 || actionType === 'FOLLOW') {
+    actionText = '关注了你';
+  } else if (rawType.indexOf('LIKE') >= 0 || actionType === 'LIKE') {
+    actionText = rawType.indexOf('COMMENT') >= 0 ? '赞了你的评论' : '赞了你的动态';
+  } else if (rawType.indexOf('REPLY') >= 0) {
+    actionText = '回复了你';
+  } else if (rawType.indexOf('COMMENT') >= 0 || actionType === 'COMMENT') {
+    actionText = '评论了你的动态';
+  } else if (rawType.indexOf('MENTION') >= 0) {
+    actionText = '提到了你';
+  } else if (rawType.indexOf('REPOST') >= 0) {
+    actionText = '转发了你的动态';
+  } else if (rawType.indexOf('POKE') >= 0) {
+    actionText = '拍了拍你';
+  }
+
+  let text: string = textOr(notice.content, textOr(notice.text));
+  if (text === '' && action !== null) {
+    text = textOr(action.content);
+  }
+  if (text === '' && notice.target !== undefined && notice.target !== null) {
+    text = textOr(notice.target.content);
+  }
+
+  const likeNotice: boolean = rawType.indexOf('LIKE') >= 0 || actionType.indexOf('LIKE') >= 0 || actionText.indexOf('赞') >= 0;
+  const mentionNotice: boolean = !likeNotice && (
+    rawType.indexOf('MENTION') >= 0 || rawType.indexOf('COMMENT') >= 0 || rawType.indexOf('REPLY') >= 0 ||
+    actionType.indexOf('MENTION') >= 0 || actionType.indexOf('COMMENT') >= 0 || actionType.indexOf('REPLY') >= 0 ||
+    actionText.indexOf('评论') >= 0 || actionText.indexOf('回复') >= 0 || actionText.indexOf('提到') >= 0
+  );
+  let noticeTime: string = formatRelativeTime(textOr(notice.createdAt));
+  if (noticeTime.indexOf('年') >= 0) {
+    noticeTime = noticeTime.replace('年', '-').replace('月', '-').replace('日', '');
+  }
+  return {
+    id: textOr(notice.id),
+    actionText: actionText,
+    actorName: actorName,
+    actorAvatar: actorAvatar,
+    text: text,
+    timeText: noticeTime,
+    isLike: likeNotice,
+    isMention: mentionNotice,
+    targetId: targetId,
+    targetText: targetText,
+    targetImageUrl: targetImageUrl
+  };
+}
+
+function pickStoryImageUrl(picture: ApiStoryPicture | undefined | null): string {
+  if (picture === undefined || picture === null) {
+    return '';
+  }
+  const pic: string = textOr(picture.picUrl);
+  if (pic !== '') {
+    return pic;
+  }
+  const middle: string = textOr(picture.middlePicUrl);
+  if (middle !== '') {
+    return middle;
+  }
+  const small: string = textOr(picture.smallPicUrl);
+  if (small !== '') {
+    return small;
+  }
+  return textOr(picture.thumbnailUrl);
+}
+
+function storyTextOf(story: ApiStory): string {
+  const labels: string[] | null | undefined = story.textLabels;
+  if (labels === undefined || labels === null) {
+    return '';
+  }
+  for (const label of labels) {
+    if (label !== undefined && label !== null && label !== '') {
+      return label;
+    }
+  }
+  return '';
+}
+
+export function toStoryUi(story: ApiStory): StoryUi {
+  const user: UserUi = toUserUi(story.user);
+  const imageUrl: string = pickStoryImageUrl(story.picture);
+  let thumbUrl: string = '';
+  if (story.picture !== undefined && story.picture !== null) {
+    thumbUrl = textOr(story.picture.thumbnailUrl);
+    if (thumbUrl === '') {
+      thumbUrl = textOr(story.picture.smallPicUrl);
+    }
+  }
+  if (thumbUrl === '') {
+    thumbUrl = imageUrl;
+  }
+  const createdAt: string = textOr(story.createdAt);
+  return {
+    id: textOr(story.id),
+    userId: user.id !== '' ? user.id : user.username,
+    username: user.username,
+    authorName: user.screenName,
+    avatarUrl: user.avatarUrl,
+    imageUrl: imageUrl !== '' ? imageUrl : thumbUrl,
+    thumbUrl: thumbUrl,
+    createdAt: createdAt,
+    timeText: createdAt === '' ? '' : formatRelativeTime(createdAt),
+    liked: story.liked === true,
+    likeCount: numberOr(story.likeCount),
+    text: storyTextOf(story)
+  };
+}
+
+export function toStoryGroupUi(user: ApiUser, stories: StoryUi[]): StoryGroupUi {
+  const u: UserUi = toUserUi(user);
+  const sorted: StoryUi[] = [];
+  for (const s of stories) {
+    sorted.push(s);
+  }
+  sorted.sort((a: StoryUi, b: StoryUi): number => {
+    const ta: number = Date.parse(a.createdAt);
+    const tb: number = Date.parse(b.createdAt);
+    if (!isNaN(ta) && !isNaN(tb) && ta !== tb) {
+      return tb - ta;
+    }
+    if (a.createdAt === b.createdAt) {
+      return 0;
+    }
+    return a.createdAt < b.createdAt ? 1 : -1;
+  });
+  let latestAt: string = '';
+  let latestTimeText: string = '';
+  if (sorted.length > 0) {
+    latestAt = sorted[0].createdAt;
+    latestTimeText = sorted[0].timeText;
+  }
+  const status: string = textOr(user.storyStatus).toUpperCase();
+  return {
+    userId: u.id !== '' ? u.id : u.username,
+    username: u.username,
+    authorName: u.screenName === '' ? '即友' : u.screenName,
+    avatarUrl: u.avatarUrl,
+    latestAt: latestAt,
+    latestTimeText: latestTimeText,
+    stories: sorted,
+    unread: status !== '' && status !== 'READ'
+  };
+}

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "jikémon：即刻（Jike）非官方 HarmonyOS 第三方客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "jikémon（非官方）"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "jikémon"
+    }
+  ]
+}
