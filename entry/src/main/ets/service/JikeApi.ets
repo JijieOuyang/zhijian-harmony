@@ -649,6 +649,28 @@ export class JikeApi {
     return toPostUi(post);
   }
 
+  // 状态（Story）评论列表：与动态评论不同，走通用 /1.0/comments/list，targetType=STORY
+  async getStoryComments(storyId: string, loadMoreKey: Object | null = null): Promise<CommentPage> {
+    const body: Record<string, Object> = {
+      'targetType': 'STORY',
+      'targetId': storyId,
+      'order': 'LIKES',
+      'limit': 20
+    };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/comments/list', body);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const comments: CommentUi[] = [];
+    for (const item of rawItems) {
+      comments.push(toCommentUi(item as ApiComment));
+    }
+    return { comments: comments, loadMoreKey: this.extractLoadMoreKey(root) };
+  }
+
   async getComments(postId: string, loadMoreKey: Object | null = null): Promise<CommentPage> {
     const body: Record<string, Object> = {
       'targetType': 'ORIGINAL_POST',
@@ -861,6 +883,34 @@ export class JikeApi {
       }
     }
     return stories;
+  }
+
+  async getStoryDetail(id: string): Promise<StoryUi> {
+    const path: string = '/1.0/stories/get?id=' + encodeURIComponent(id);
+    const response: RawResponse = await this.authed(http.RequestMethod.GET, path, null);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rec: Record<string, Object> = root as Record<string, Object>;
+    let raw: Object = root;
+    const dataObj: Object | undefined = rec['data'];
+    if (dataObj !== undefined && dataObj !== null && !Array.isArray(dataObj)) {
+      raw = dataObj;
+    }
+    const story: ApiStory = raw as ApiStory;
+    if (story.id === undefined || story.id === null || story.id === '') {
+      throw new Error('未找到该状态');
+    }
+    return toStoryUi(story);
+  }
+
+  async likeStory(storyId: string, like: boolean): Promise<void> {
+    if (storyId === '') {
+      return;
+    }
+    const path: string = like ? '/1.0/stories/like' : '/1.0/stories/unlike';
+    const body: Record<string, Object> = { 'id': storyId };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, path, body);
+    this.ensureOk(response);
   }
 
   async markStoryRead(storyId: string): Promise<void> {

@@ -9,6 +9,7 @@ import {
   ApiUser,
   CommentUi,
   NoticeUi,
+  ProfileVisitUi,
   PostUi,
   StoryGroupUi,
   StoryUi,
@@ -58,7 +59,8 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
       postCount: 0,
       verified: false,
       following: false,
-      avatarUrl: ''
+      avatarUrl: '',
+      visitInfo: null
     };
   }
   const uid: string = textOr(user.id);
@@ -84,6 +86,18 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
   if (avatarUrl === '') {
     avatarUrl = textOr(user.profileImageUrl);
   }
+  let visitInfo: ProfileVisitUi | null = null;
+  const pv = user.profileVisitInfo;
+  if (pv !== undefined && pv !== null) {
+    let latest: UserUi | null = null;
+    if (pv.latestVisitor !== undefined && pv.latestVisitor !== null) {
+      latest = toUserUi(pv.latestVisitor);
+    }
+    visitInfo = {
+      todayCount: numberOr(pv.todayCount),
+      latestVisitor: latest
+    };
+  }
   return {
     id: uid,
     username: username,
@@ -94,7 +108,8 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
     postCount: posts,
     verified: user.verified === true || user.isVerified === true,
     following: user.following === true,
-    avatarUrl: avatarUrl
+    avatarUrl: avatarUrl,
+    visitInfo: visitInfo
   };
 }
 
@@ -427,6 +442,15 @@ export function toStoryUi(story: ApiStory): StoryUi {
     thumbUrl = imageUrl;
   }
   const createdAt: string = textOr(story.createdAt);
+  const likedUsers: UserUi[] = [];
+  if (story.likedUsers !== undefined && story.likedUsers !== null) {
+    for (const raw of story.likedUsers) {
+      const u: UserUi = toUserUi(raw);
+      if (u.id !== '' || u.username !== '') {
+        likedUsers.push(u);
+      }
+    }
+  }
   return {
     id: textOr(story.id),
     userId: user.id !== '' ? user.id : user.username,
@@ -439,6 +463,9 @@ export function toStoryUi(story: ApiStory): StoryUi {
     timeText: createdAt === '' ? '' : formatRelativeTime(createdAt),
     liked: story.liked === true,
     likeCount: numberOr(story.likeCount),
+    commentCount: numberOr(story.commentCount),
+    viewerCount: numberOr(story.viewerCount),
+    likedUsers: likedUsers,
     text: storyTextOf(story)
   };
 }

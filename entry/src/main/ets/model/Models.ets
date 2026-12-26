@@ -12,6 +12,11 @@ export interface ApiImage {
   height?: number;
 }
 
+export interface ApiProfileVisitInfo {
+  todayCount?: number;
+  latestVisitor?: ApiUser | null;
+}
+
 export interface ApiUserStats {
   followingCount?: number;
   followedCount?: number;
@@ -36,6 +41,7 @@ export interface UserFields {
   postCount?: number;
   following?: boolean;
   statsCount?: ApiUserStats;
+  profileVisitInfo?: ApiProfileVisitInfo | null;
 }
 
 export interface TopicFields {
@@ -171,6 +177,20 @@ export interface PostUi {
   targetImageUrls: string[];
 }
 
+export interface ProfileVisitUi {
+  todayCount: number;
+  latestVisitor: UserUi | null;
+}
+
+export interface VisitorRecordUi {
+  id: string;
+  username: string;
+  screenName: string;
+  avatarUrl: string;
+  bio: string;
+  visitedAt: number;
+}
+
 export interface UserUi {
   id: string;
   username: string;
@@ -182,6 +202,7 @@ export interface UserUi {
   verified: boolean;
   following: boolean;
   avatarUrl: string;
+  visitInfo: ProfileVisitUi | null;
 }
 
 export interface TopicUi {
@@ -238,6 +259,9 @@ export interface ApiStory {
   picture?: ApiStoryPicture | null;
   liked?: boolean;
   likeCount?: number;
+  commentCount?: number;
+  viewerCount?: number;
+  likedUsers?: ApiUser[] | null;
   createdAt?: string;
   textLabels?: string[] | null;
 }
@@ -254,6 +278,9 @@ export interface StoryUi {
   timeText: string;
   liked: boolean;
   likeCount: number;
+  commentCount: number;
+  viewerCount: number;
+  likedUsers: UserUi[];
   text: string;
 }
 
