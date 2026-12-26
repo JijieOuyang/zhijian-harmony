@@ -188,7 +188,7 @@ export interface VisitorRecordUi {
   screenName: string;
   avatarUrl: string;
   bio: string;
-  visitedAt: number;
+  recordedAt: number;
 }
 
 export interface UserUi {

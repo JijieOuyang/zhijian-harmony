@@ -56,7 +56,7 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
       bio: '',
       followingCount: 0,
       followerCount: 0,
-      postCount: 0,
+      postCount: -1,
       verified: false,
       following: false,
       avatarUrl: '',
@@ -78,9 +78,10 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
   if (follower === 0 && user.statsCount !== undefined && user.statsCount !== null) {
     follower = numberOr(user.statsCount.followedCount);
   }
-  let posts: number = numberOr(user.postCount);
-  if (posts === 0 && user.statsCount !== undefined && user.statsCount !== null) {
-    posts = numberOr(user.statsCount.postCount);
+  // -1 表示接口未提供总数，保留真实的 0。
+  let posts: number = numberOr(user.postCount, -1);
+  if (posts <= 0 && user.statsCount !== undefined && user.statsCount !== null) {
+    posts = numberOr(user.statsCount.postCount, posts);
   }
   let avatarUrl: string = pickImageUrl(user.avatarImage);
   if (avatarUrl === '') {
@@ -127,7 +128,7 @@ export function toTopicUi(topic: ApiTopic | undefined | null): TopicUi {
     id: textOr(topic.id),
     content: textOr(topic.content),
     briefIntro: textOr(topic.briefIntro),
-    followersCount: numberOr(topic.followersCount),
+    followersCount: numberOr(topic.followersCount, -1),
     postsCount: numberOr(topic.postsCount)
   };
 }
