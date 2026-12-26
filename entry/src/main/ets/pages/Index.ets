@@ -1,10 +1,12 @@
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { resourceManager } from '@kit.LocalizationKit';
 import { KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { http } from '@kit.NetworkKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { JikeApi } from '../service/JikeApi';
 import { toPostUi } from '../model/Normalize';
 import { CommentUi, FeedPage, NoticeUi, PostUi, StoryGroupUi, StoryUi, TopicUi, UserUi } from '../model/Models';
@@ -19,6 +21,7 @@ function emptyUserUi(): UserUi {
     followerCount: 0,
     postCount: 0,
     verified: false,
+    following: false,
     avatarUrl: ''
   };
 }
@@ -58,6 +61,7 @@ function emptyPostUi(): PostUi {
     liked: false,
     pinned: false,
     imageUrls: [],
+    imageAspects: [],
     linkTitle: '',
     linkUrl: '',
     targetAuthorName: '',
@@ -84,11 +88,27 @@ function copyPost(p: PostUi): PostUi {
     liked: p.liked,
     pinned: p.pinned,
     imageUrls: p.imageUrls,
+    imageAspects: p.imageAspects,
     linkTitle: p.linkTitle,
     linkUrl: p.linkUrl,
     targetAuthorName: p.targetAuthorName,
     targetContent: p.targetContent,
     targetImageUrls: p.targetImageUrls
+  };
+}
+
+function copyUserUi(u: UserUi): UserUi {
+  return {
+    id: u.id,
+    username: u.username,
+    screenName: u.screenName,
+    bio: u.bio,
+    followingCount: u.followingCount,
+    followerCount: u.followerCount,
+    postCount: u.postCount,
+    verified: u.verified,
+    following: u.following,
+    avatarUrl: u.avatarUrl
   };
 }
 
@@ -135,12 +155,17 @@ struct Index {
   @State previewOpen: boolean = false;
   @State previewSrc: ResourceStr = '';
   @State previewKey: string = '';
+  @State previewUrls: string[] = [];
+  @State previewIndex: number = 0;
+  @State previewGroup: string = '';
   @State backdropAlpha: number = 0;
   @State previewScale: number = 1;
   @State previewTx: number = 0;
   @State previewTy: number = 0;
   @State viewerX: number = 0;
   @State viewerY: number = 0;
+  @State previewSwipeX: number = 0;
+  @State previewSwipeY: number = 0;
   private previewClosing: boolean = false;
   private pageWidth: number = 360;
   private pageHeight: number = 800;
@@ -179,6 +204,12 @@ struct Index {
   private detailSourceScope: string = 'feed';
   private detailFromTopic: boolean = false;
   private topicFromDetail: boolean = false;
+  // 页面栈：main 为底，topic / search / user / userList / detail 依次叠加，返回时逐层弹出
+  @State screenStack: string[] = ['main'];
+  // 关注页顶部悬浮栏自动收起
+  @State headerCollapsed: boolean = false;
+  private lastFeedOffset: number = 0;
+  private feedOffsetInit: boolean = false;
 
   // 设置项：使用独立 preferences 文件持久化，启动时显式读取，保证重启后仍然生效
   @State themeMode: string = 'system'; // system / light / dark
@@ -243,7 +274,7 @@ struct Index {
   @State noticesError: string = '';
   @State noticesHasMore: boolean = false;
   @State unreadCount: number = 0;
-  @State noticeCategory: string = 'like'; // like / mention
+  @State noticeCategory: string = 'comment'; // comment / like / mention / follow
   private noticeCursor: Object | null = null;
   private noticeScroller: Scroller = new Scroller();
 
@@ -253,6 +284,11 @@ struct Index {
   @State myPosts: PostUi[] = [];
   @State myPostsLoading: boolean = false;
   @State myPostsLoaded: boolean = false;
+  @State myPostsHasMore: boolean = false;
+  @State myPostsLoadingMore: boolean = false;
+  @State profilePostTotal: number = 0;
+  private myPostsCursor: Object | null = null;
+  private myPostsSeq: number = 0;
   private myPostsSource: MyPostsDataSource = new MyPostsDataSource();
 
   // 动态详情
@@ -261,6 +297,9 @@ struct Index {
   @State detailComments: CommentUi[] = [];
   @State detailHasMoreComments: boolean = false;
   @State detailLoading: boolean = false;
+  @State detailCommentsError: boolean = false;
+  @State replyTargetId: string = '';
+  @State replyTargetName: string = '';
   @State commentDraft: string = '';
   @State commentSending: boolean = false;
   private commentLikeBusyIds: Set<string> = new Set();
@@ -283,10 +322,45 @@ struct Index {
   private topicReqSeq: number = 0;
   private topicScroller: Scroller = new Scroller();
 
+  // 用户主页
+  @State userProfile: UserUi = emptyUserUi();
+  @State userLoading: boolean = false;
+  @State userError: string = '';
+  @State userPosts: PostUi[] = [];
+  @State userPostsLoading: boolean = false;
+  @State userPostsHasMore: boolean = false;
+  @State userFollowBusy: boolean = false;
+  private userPostsCursor: Object | null = null;
+  private userPostsSeq: number = 0;
+  private userReqSeq: number = 0;
+  private userScroller: Scroller = new Scroller();
+
+  // 关注 / 粉丝列表
+  @State userListTitle: string = '';
+  @State userListUsers: UserUi[] = [];
+  @State userListLoading: boolean = false;
+  @State userListHasMore: boolean = false;
+  @State userListError: string = '';
+  @State userListLoadingMore: boolean = false;
+  private userListCursor: Object | null = null;
+  private userListKind: string = 'following';
+  private userListUsername: string = '';
+  private userListSeq: number = 0;
+  private userListScroller: Scroller = new Scroller();
+
   // 发动态
   @State composeText: string = '';
   @State composeTopicId: string = '';
+  @State composeTopicName: string = '';
   @State composeSending: boolean = false;
+  @State composeImages: string[] = [];
+  @State composeTopicPickerOpen: boolean = false;
+  @State composeTopicKeyword: string = '';
+  @State composeTopicSearching: boolean = false;
+  @State composeTopicResults: TopicUi[] = [];
+  @State recentTopics: TopicUi[] = [];
+  private composePrefs: preferences.Preferences | null = null;
+  private composeTopicSearchSeq: number = 0;
 
   // 转发动态二级界面（覆盖层：保留当前页面与滚动位置，返回即关闭）
   @State repostOpen: boolean = false;
@@ -301,6 +375,7 @@ struct Index {
     } catch (err) {
     }
     this.detectSystemTheme();
+    this.initComposeState();
     this.loadSettings().then(() => {
       this.initGlass();
       this.updateSystemBars();
@@ -393,7 +468,8 @@ struct Index {
       this.cancelRepost();
       return true;
     }
-    if (this.screen === 'detail' || this.screen === 'topic' || this.screen === 'compose' || this.screen === 'settings') {
+    if (this.screenStack.length > 1 || this.screen === 'detail' || this.screen === 'topic' || this.screen === 'search' ||
+      this.screen === 'user' || this.screen === 'userList' || this.screen === 'compose' || this.screen === 'settings') {
       this.handleScreenBack();
       return true;
     }
@@ -431,7 +507,9 @@ struct Index {
     }
     if (light === '#111111') { return '#FFFFFF'; }
     if (light === '#333333') { return '#F2F2F7'; }
+    if (light === '#444444') { return '#E5E5EA'; }
     if (light === '#555555') { return '#E5E5EA'; }
+    if (light === '#2E7D32') { return '#66D97A'; }
     if (light === '#666666') { return '#D1D1D6'; }
     if (light === '#888888') { return '#C7C7CC'; }
     if (light === '#999999') { return '#AEAEB2'; }
@@ -456,30 +534,21 @@ struct Index {
     return this.darkNow() ? '#FFFFFF' : '#111111';
   }
 
-  // 卡片外观随「玻璃强度」与深浅色模式变化
+  // 卡片外观：正文卡片保持纯色、轻微圆角，不再叠加毛玻璃/渐变/描边，把玻璃质感留给悬浮导航与弹窗
   private cardBg(): string {
-    const d: boolean = this.darkNow();
-    if (this.glassLevel === 0) { return d ? '#591C1C1E' : '#59FFFFFF'; }
-    if (this.glassLevel === 2) { return d ? '#991C1C1E' : '#99FFFFFF'; }
-    return d ? '#731C1C1E' : '#73FFFFFF';
+    return this.darkNow() ? '#1C1C1E' : '#FFFFFF';
   }
 
   private cardBlur(): BlurStyle {
-    // 深色模式不使用系统浅色磨砂材质，避免黑底上出现浅灰色块
-    if (this.darkNow()) { return BlurStyle.NONE; }
-    if (this.glassLevel === 0) { return BlurStyle.COMPONENT_THICK; }
-    return BlurStyle.COMPONENT_ULTRA_THICK;
+    return BlurStyle.NONE;
   }
 
   private cardBorder(): string {
-    if (this.darkNow()) {
-      return this.glassLevel === 2 ? '#66FFFFFF' : (this.glassLevel === 0 ? '#2EFFFFFF' : '#47FFFFFF');
-    }
-    return '#FFFFFFFF';
+    return this.darkNow() ? '#00000000' : '#00000000';
   }
 
   private cardShadow(): string {
-    return this.darkNow() ? '#66000000' : '#26101828';
+    return this.darkNow() ? '#00000000' : '#0A101828';
   }
 
   private barBg(): string {
@@ -635,6 +704,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await JikeApi.get().init(context);
       if (JikeApi.get().hasToken()) {
+        this.screenStack = ['main'];
         this.screen = 'main';
         this.activeTab = 0;
         this.refreshProfile();
@@ -643,12 +713,15 @@ struct Index {
         this.loadNotifications(true);
       } else {
         this.webController = new webview.WebviewController();
-        this.screen = 'login';
+        this.screenStack = ['main'];
+    this.screenStack = ['main'];
+    this.screen = 'login';
       }
     } catch (err) {
       const e: Error = err as Error;
       this.webController = new webview.WebviewController();
-      this.screen = 'login';
+      this.screenStack = ['main'];
+    this.screen = 'login';
       this.loginError = '初始化失败：' + (e.message !== undefined ? e.message : '未知错误');
     }
   }
@@ -821,6 +894,7 @@ struct Index {
     this.loginStatus = '';
     this.loginError = '';
     this.qrPayload = '';
+    this.screenStack = ['main'];
     this.screen = 'main';
     this.activeTab = 0;
     this.refreshProfile();
@@ -892,6 +966,7 @@ struct Index {
     this.smsStatus = '';
     this.stopSmsTimer();
     this.webController = new webview.WebviewController();
+    this.screenStack = ['main'];
     this.screen = 'login';
   }
 
@@ -1235,6 +1310,15 @@ struct Index {
       }
     }
     this.topicPosts = nextTopic;
+    const nextUserPosts: PostUi[] = [];
+    for (const item of this.userPosts) {
+      if (item.id === post.id) {
+        nextUserPosts.push(post);
+      } else {
+        nextUserPosts.push(item);
+      }
+    }
+    this.userPosts = nextUserPosts;
     if (this.detail.id === post.id) {
       this.detail = post;
     }
@@ -1243,13 +1327,12 @@ struct Index {
   /* ------------------------------ 动态详情 ------------------------------ */
 
   private openDetail(item: PostUi, scope: string = 'feed'): void {
-    const fromTopic: boolean = this.screen === 'topic';
-    if (this.screen !== 'main' && !fromTopic) {
+    if (item.id === '') {
       return;
     }
     this.blurInput();
-    this.detailSourceScope = fromTopic ? 'topic' : scope;
-    this.detailFromTopic = fromTopic;
+    this.detailSourceScope = scope;
+    this.detailFromTopic = false;
     this.topicFromDetail = false;
     this.detailReqSeq = this.detailReqSeq + 1;
     this.detail = item;
@@ -1259,14 +1342,21 @@ struct Index {
     this.commentCursor = null;
     this.detailHasMoreComments = false;
     this.detailLoading = true;
+    this.detailCommentsError = false;
     this.commentMoreLoading = false;
     this.commentDraft = '';
     this.commentSending = false;
+    this.replyTargetId = '';
+    this.replyTargetName = '';
     this.commentLikeBusyIds.clear();
     const h: number | undefined = this.postCardHeights.get(item.id);
     this.detailSourceHeight = h !== undefined ? h : 0;
     const showDetail = (): void => {
-      this.screen = 'detail';
+      if (this.screen === 'detail') {
+        this.screen = 'detail';
+        return;
+      }
+      this.pushStack('detail');
     };
     if (this.animEnabled) {
       this.getUIContext().animateTo({ duration: 520, curve: Curve.FastOutSlowIn }, showDetail);
@@ -1274,6 +1364,22 @@ struct Index {
       showDetail();
     }
     this.loadDetail(this.detailReqSeq);
+  }
+
+  // 从通知等只有动态 id 的入口进入详情
+  private openDetailById(id: string): void {
+    if (id === '') {
+      this.toast('该通知没有可跳转的原动态');
+      return;
+    }
+    const known: PostUi | null = this.findPostById(id);
+    if (known !== null) {
+      this.openDetail(known, 'notice');
+      return;
+    }
+    const stub: PostUi = emptyPostUi();
+    stub.id = id;
+    this.openDetail(stub, 'notice');
   }
 
   private async loadDetail(seq: number): Promise<void> {
@@ -1307,14 +1413,16 @@ struct Index {
       this.detailComments = page.comments;
       this.commentCursor = page.loadMoreKey;
       this.detailHasMoreComments = page.loadMoreKey !== null;
+      this.detailCommentsError = false;
     } catch (err) {
       if (seq !== this.detailReqSeq) {
         return;
       }
-      // 刷新评论失败时保留已有评论；首次加载失败则显示空态
+      // 刷新评论失败时保留已有评论；首次加载失败标记为错误态，与「暂无评论」区分
       if (this.detailComments.length === 0) {
         this.detailHasMoreComments = false;
         this.commentCursor = null;
+        this.detailCommentsError = true;
       }
     }
   }
@@ -1392,6 +1500,11 @@ struct Index {
       }
     }
     for (const p of this.topicPosts) {
+      if (p.id === id) {
+        return p;
+      }
+    }
+    for (const p of this.userPosts) {
       if (p.id === id) {
         return p;
       }
@@ -1496,8 +1609,10 @@ struct Index {
     this.blurInput();
     this.commentSending = true;
     try {
-      await JikeApi.get().addComment(this.detailPostId, content);
+      await JikeApi.get().addComment(this.detailPostId, content, this.replyTargetId);
       this.commentDraft = '';
+      this.replyTargetId = '';
+      this.replyTargetName = '';
       this.toast('评论已发布');
       if (this.detailExists) {
         const updated: PostUi = copyPost(this.detail);
@@ -1674,13 +1789,6 @@ struct Index {
     if (topicId === '') {
       return;
     }
-    if (this.screen === 'detail') {
-      this.topicFromDetail = true;
-      this.detailFromTopic = false;
-    } else if (this.screen !== 'topic') {
-      this.topicFromDetail = false;
-      this.detailFromTopic = false;
-    }
     this.topicReqSeq = this.topicReqSeq + 1;
     this.topicId = topicId;
     this.topicName = topicName;
@@ -1690,7 +1798,7 @@ struct Index {
     this.topicError = '';
     this.topicLoading = false;
     this.topicLoadingMore = false;
-    this.screen = 'topic';
+    this.pushStack('topic');
     try {
       this.topicScroller.scrollToIndex(0, false);
     } catch (err) {
@@ -1759,7 +1867,9 @@ struct Index {
   private filteredNotices(): NoticeUi[] {
     const list: NoticeUi[] = [];
     for (const n of this.notices) {
-      if (this.noticeCategory === 'like' ? n.isLike : n.isMention) {
+      if (n.kind === this.noticeCategory) {
+        list.push(n);
+      } else if (this.noticeCategory === 'comment' && n.kind === 'other' && n.isMention) {
         list.push(n);
       }
     }
@@ -1839,8 +1949,9 @@ struct Index {
     try {
       this.profile = await JikeApi.get().getProfile('');
       this.profileLoaded = true;
+      this.profilePostTotal = this.profile.postCount;
       const myName: string = this.profile.username !== '' ? this.profile.username : this.profile.id;
-      this.loadMyPosts(myName);
+      this.loadMyPosts(myName, true);
     } catch (err) {
       const e: Error = err as Error;
       this.profileLoaded = true;
@@ -1850,40 +1961,118 @@ struct Index {
     }
   }
 
-  private async loadMyPosts(username: string): Promise<void> {
-    if (username === '' || this.myPostsLoading) {
+  // 我的动态：首屏只取 20 条，滑到底部再加载下一页；先用本地缓存秒开，再静默刷新第一页
+  private async loadMyPosts(username: string, reset: boolean = true): Promise<void> {
+    if (username === '') {
       return;
     }
-    this.myPostsLoading = true;
-    try {
-      const all: PostUi[] = [];
-      const seen: Set<string> = new Set();
-      let cursor: Object | null = null;
-      // 自动翻页拉取全部动态；设置页数上限，避免异常游标导致无限循环
-      for (let pageIdx = 0; pageIdx < 50; pageIdx++) {
-        const page: FeedPage = await JikeApi.get().getUserPosts(username, 20, cursor);
-        let added: number = 0;
-        for (const p of page.posts) {
-          const ui: PostUi = toPostUi(p);
-          if (!seen.has(ui.id)) {
-            seen.add(ui.id);
-            all.push(ui);
-            added++;
+    if (reset) {
+      if (this.myPostsLoading) {
+        return;
+      }
+      this.myPostsLoading = true;
+      this.myPostsLoaded = false;
+      this.myPostsHasMore = true;
+      this.myPostsCursor = null;
+      this.myPostsSeq = this.myPostsSeq + 1;
+      const seq: number = this.myPostsSeq;
+      try {
+        if (this.composePrefs !== null && this.myPosts.length === 0) {
+          const cacheVal: preferences.ValueType = await this.composePrefs.get('my_posts_cache', '');
+          if (typeof cacheVal === 'string' && cacheVal !== '' && seq === this.myPostsSeq) {
+            const cached: PostUi[] = JSON.parse(cacheVal) as PostUi[];
+            if (Array.isArray(cached) && cached.length > 0) {
+              this.myPosts = cached;
+              this.myPostsSource.setItems(cached);
+              this.myPostsLoaded = true;
+            }
           }
         }
-        if (page.loadMoreKey === null || page.posts.length === 0 || added === 0) {
-          break;
-        }
-        cursor = page.loadMoreKey;
+      } catch (err) {
       }
-      this.myPostsSource.setItems(all);
-      this.myPosts = all;
-      this.myPostsLoaded = true;
-    } catch (err) {
-      // 我的动态接口失败时保留空列表，不影响资料展示
-      this.myPostsLoaded = true;
+      try {
+        const page: FeedPage = await JikeApi.get().getUserPosts(username, 20, null);
+        if (seq !== this.myPostsSeq) {
+          this.myPostsLoading = false;
+          return;
+        }
+        const list: PostUi[] = [];
+        const seen: Set<string> = new Set();
+        for (const raw of page.posts) {
+          const ui: PostUi = toPostUi(raw);
+          if (ui.id !== '' && !seen.has(ui.id)) {
+            seen.add(ui.id);
+            list.push(ui);
+          }
+        }
+        this.myPosts = list;
+        this.myPostsSource.setItems(list);
+        this.myPostsCursor = page.loadMoreKey;
+        this.myPostsHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+        this.myPostsLoaded = true;
+        this.persistMyPostsCache(list);
+      } catch (err) {
+        // 我的动态接口失败时保留已有缓存/空列表，不影响资料展示
+        this.myPostsLoaded = true;
+      }
+      this.myPostsLoading = false;
+    } else {
+      if (this.myPostsLoadingMore || this.myPostsLoading || !this.myPostsHasMore || this.myPostsCursor === null) {
+        return;
+      }
+      const seq: number = this.myPostsSeq;
+      this.myPostsLoadingMore = true;
+      try {
+        const page: FeedPage = await JikeApi.get().getUserPosts(username, 20, this.myPostsCursor);
+        if (seq !== this.myPostsSeq) {
+          this.myPostsLoadingMore = false;
+          return;
+        }
+        const merged: PostUi[] = this.myPosts.slice();
+        const seen: Set<string> = new Set();
+        for (const p of this.myPosts) {
+          seen.add(p.id);
+        }
+        for (const raw of page.posts) {
+          const ui: PostUi = toPostUi(raw);
+          if (ui.id !== '' && !seen.has(ui.id)) {
+            seen.add(ui.id);
+            merged.push(ui);
+          }
+        }
+        this.myPosts = merged;
+        this.myPostsSource.setItems(merged);
+        this.myPostsCursor = page.loadMoreKey;
+        this.myPostsHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+      } catch (err) {
+        this.toast('加载更多动态失败');
+      }
+      this.myPostsLoadingMore = false;
     }
-    this.myPostsLoading = false;
+  }
+
+  private persistMyPostsCache(list: PostUi[]): void {
+    if (this.composePrefs === null) {
+      return;
+    }
+    try {
+      const first: PostUi[] = list.slice(0, 20);
+      this.composePrefs.put('my_posts_cache', JSON.stringify(first)).then(() => {
+        if (this.composePrefs !== null) {
+          this.composePrefs.flush().catch(() => {
+          });
+        }
+      }).catch(() => {
+      });
+    } catch (err) {
+    }
+  }
+
+  private loadMoreMyPosts(): void {
+    const myName: string = this.profile.username !== '' ? this.profile.username : this.profile.id;
+    if (myName !== '') {
+      this.loadMyPosts(myName, false);
+    }
   }
 
   /* ------------------------------ 转发动态 ------------------------------ */
@@ -1968,7 +2157,7 @@ struct Index {
 
   private async submitPost(): Promise<void> {
     const content: string = this.composeText.trim();
-    if (content === '') {
+    if (content === '' && this.composeImages.length === 0) {
       this.toast('请输入动态内容');
       return;
     }
@@ -1977,9 +2166,22 @@ struct Index {
     }
     this.composeSending = true;
     try {
-      await JikeApi.get().createPost(content, this.composeTopicId.trim());
+      const keys: string[] = [];
+      for (const uri of this.composeImages) {
+        const key: string = await JikeApi.get().uploadImage(uri);
+        keys.push(key);
+      }
+      await JikeApi.get().createPost(content, this.composeTopicId.trim(), keys);
+      if (this.composeTopicId.trim() !== '' && this.composeTopicName !== '') {
+        this.rememberRecentTopic(this.composeTopicId.trim(), this.composeTopicName);
+      }
       this.composeText = '';
       this.composeTopicId = '';
+      this.composeTopicName = '';
+      this.composeImages = [];
+      this.composeTopicPickerOpen = false;
+      this.clearComposeDraft();
+      this.screenStack = ['main'];
       this.screen = 'main';
       this.activeTab = 0;
       this.toast('发布成功');
@@ -1989,6 +2191,448 @@ struct Index {
       this.toast('发布失败：' + (e.message !== undefined ? e.message : '未知错误'));
     }
     this.composeSending = false;
+  }
+
+  /* ------------------------------ 草稿与圈子选择 ------------------------------ */
+
+  private async initComposeState(): Promise<void> {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.composePrefs = await preferences.getPreferences(ctx, 'jike_compose');
+      const draftText: preferences.ValueType = await this.composePrefs.get('draft_text', '');
+      if (typeof draftText === 'string' && draftText !== '' && this.composeText === '') {
+        this.composeText = draftText;
+      }
+      const draftTid: preferences.ValueType = await this.composePrefs.get('draft_topic_id', '');
+      const draftTname: preferences.ValueType = await this.composePrefs.get('draft_topic_name', '');
+      if (typeof draftTid === 'string' && draftTid !== '' && this.composeTopicId === '') {
+        this.composeTopicId = draftTid;
+        this.composeTopicName = typeof draftTname === 'string' ? draftTname : '';
+      }
+      const recent: preferences.ValueType = await this.composePrefs.get('recent_topics', '');
+      if (typeof recent === 'string' && recent !== '') {
+        const arr: TopicUi[] = JSON.parse(recent) as TopicUi[];
+        if (Array.isArray(arr)) {
+          this.recentTopics = arr;
+        }
+      }
+    } catch (err) {
+    }
+  }
+
+  private saveComposeDraft(): void {
+    if (this.composePrefs === null) {
+      return;
+    }
+    try {
+      this.composePrefs.put('draft_text', this.composeText);
+      this.composePrefs.put('draft_topic_id', this.composeTopicId);
+      this.composePrefs.put('draft_topic_name', this.composeTopicName);
+      this.composePrefs.flush().catch(() => {
+      });
+    } catch (err) {
+    }
+  }
+
+  private clearComposeDraft(): void {
+    if (this.composePrefs === null) {
+      return;
+    }
+    try {
+      this.composePrefs.put('draft_text', '');
+      this.composePrefs.put('draft_topic_id', '');
+      this.composePrefs.put('draft_topic_name', '');
+      this.composePrefs.flush().catch(() => {
+      });
+    } catch (err) {
+    }
+  }
+
+  private rememberRecentTopic(topicId: string, topicName: string): void {
+    const next: TopicUi[] = [];
+    const fresh: TopicUi = { id: topicId, content: topicName, briefIntro: '', followersCount: 0, postsCount: 0 };
+    next.push(fresh);
+    for (const t of this.recentTopics) {
+      if (t.id !== topicId && next.length < 8) {
+        next.push(t);
+      }
+    }
+    this.recentTopics = next;
+    if (this.composePrefs !== null) {
+      try {
+        this.composePrefs.put('recent_topics', JSON.stringify(next)).then(() => {
+          if (this.composePrefs !== null) {
+            this.composePrefs.flush().catch(() => {
+            });
+          }
+        }).catch(() => {
+        });
+      } catch (err) {
+      }
+    }
+  }
+
+  private openTopicPicker(): void {
+    this.composeTopicKeyword = '';
+    this.composeTopicResults = [];
+    this.composeTopicPickerOpen = true;
+  }
+
+  private async searchComposeTopics(): Promise<void> {
+    const kw: string = this.composeTopicKeyword.trim();
+    if (kw === '') {
+      this.composeTopicResults = [];
+      return;
+    }
+    this.composeTopicSearchSeq = this.composeTopicSearchSeq + 1;
+    const seq: number = this.composeTopicSearchSeq;
+    this.composeTopicSearching = true;
+    try {
+      const list: TopicUi[] = await JikeApi.get().searchTopics(kw);
+      if (seq === this.composeTopicSearchSeq) {
+        this.composeTopicResults = list;
+      }
+    } catch (err) {
+      if (seq === this.composeTopicSearchSeq) {
+        this.toast('圈子搜索失败');
+        this.composeTopicResults = [];
+      }
+    }
+    if (seq === this.composeTopicSearchSeq) {
+      this.composeTopicSearching = false;
+    }
+  }
+
+  private selectComposeTopic(topicId: string, topicName: string): void {
+    this.composeTopicId = topicId;
+    this.composeTopicName = topicName;
+    this.composeTopicPickerOpen = false;
+    this.blurInput();
+    this.saveComposeDraft();
+  }
+
+  private clearComposeTopic(): void {
+    this.composeTopicId = '';
+    this.composeTopicName = '';
+    this.composeTopicPickerOpen = false;
+    this.saveComposeDraft();
+  }
+
+  private async pickComposeImages(): Promise<void> {
+    const remain: number = 9 - this.composeImages.length;
+    if (remain <= 0) {
+      this.toast('最多选择 9 张图片');
+      return;
+    }
+    try {
+      const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
+      const opts: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
+      opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      opts.maxSelectNumber = remain;
+      const result: photoAccessHelper.PhotoSelectResult = await picker.select(opts);
+      if (result.photoUris.length > 0) {
+        const next: string[] = this.composeImages.slice();
+        for (const uri of result.photoUris) {
+          if (next.length < 9 && next.indexOf(uri) < 0) {
+            next.push(uri);
+          }
+        }
+        this.composeImages = next;
+      }
+    } catch (err) {
+      this.toast('选择图片失败');
+    }
+  }
+
+  private removeComposeImage(index: number): void {
+    const next: string[] = [];
+    for (let i = 0; i < this.composeImages.length; i++) {
+      if (i !== index) {
+        next.push(this.composeImages[i]);
+      }
+    }
+    this.composeImages = next;
+  }
+
+  /* ------------------------------ 用户主页 ------------------------------ */
+
+  private pushStack(name: string): void {
+    const next: string[] = [];
+    for (const s of this.screenStack) {
+      if (s !== name) {
+        next.push(s);
+      }
+    }
+    next.push(name);
+    this.screenStack = next;
+    this.screen = name;
+  }
+
+  private openUser(username: string, screenName: string): void {
+    if (username === '') {
+      this.toast('无法查看该用户');
+      return;
+    }
+    this.blurInput();
+    this.userReqSeq = this.userReqSeq + 1;
+    const seq: number = this.userReqSeq;
+    this.userProfile = emptyUserUi();
+    this.userProfile.username = username;
+    this.userProfile.screenName = screenName;
+    this.userLoading = true;
+    this.userError = '';
+    this.userFollowBusy = false;
+    this.userPosts = [];
+    this.userPostsHasMore = false;
+    this.userPostsLoading = false;
+    this.userPostsCursor = null;
+    this.userPostsSeq = this.userPostsSeq + 1;
+    this.pushStack('user');
+    try {
+      this.userScroller.scrollToIndex(0, false);
+    } catch (err) {
+    }
+    this.loadUserProfile(username, seq);
+  }
+
+  private async loadUserProfile(username: string, seq: number): Promise<void> {
+    try {
+      const p: UserUi = await JikeApi.get().getProfile(username);
+      if (seq !== this.userReqSeq) {
+        return;
+      }
+      this.userProfile = p;
+      this.userLoading = false;
+      this.userError = '';
+      const uname: string = p.username !== '' ? p.username : username;
+      this.userPostsSeq = this.userPostsSeq + 1;
+      this.loadUserPosts(uname, true);
+    } catch (err) {
+      if (seq !== this.userReqSeq) {
+        return;
+      }
+      const e: Error = err as Error;
+      this.userLoading = false;
+      this.userError = e.message !== undefined ? e.message : '加载用户信息失败';
+    }
+  }
+
+  private async loadUserPosts(username: string, reset: boolean): Promise<void> {
+    if (username === '') {
+      return;
+    }
+    if (reset) {
+      this.userPostsLoading = true;
+      this.userPosts = [];
+      this.userPostsHasMore = false;
+      this.userPostsCursor = null;
+      const seq: number = this.userPostsSeq;
+      try {
+        const page: FeedPage = await JikeApi.get().getUserPosts(username, 20, null);
+        if (seq !== this.userPostsSeq) {
+          this.userPostsLoading = false;
+          return;
+        }
+        const list: PostUi[] = [];
+        const seen: Set<string> = new Set();
+        for (const raw of page.posts) {
+          const ui: PostUi = toPostUi(raw);
+          if (ui.id !== '' && !seen.has(ui.id)) {
+            seen.add(ui.id);
+            list.push(ui);
+          }
+        }
+        this.userPosts = list;
+        this.userPostsCursor = page.loadMoreKey;
+        this.userPostsHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+      } catch (err) {
+        if (seq === this.userPostsSeq) {
+          this.userPosts = [];
+        }
+      }
+      if (seq === this.userPostsSeq) {
+        this.userPostsLoading = false;
+      }
+    } else {
+      if (this.userPostsLoading || !this.userPostsHasMore || this.userPostsCursor === null) {
+        return;
+      }
+      this.userPostsLoading = true;
+      const seq: number = this.userPostsSeq;
+      try {
+        const page: FeedPage = await JikeApi.get().getUserPosts(username, 20, this.userPostsCursor);
+        if (seq !== this.userPostsSeq) {
+          this.userPostsLoading = false;
+          return;
+        }
+        const merged: PostUi[] = this.userPosts.slice();
+        const seen: Set<string> = new Set();
+        for (const p of this.userPosts) {
+          seen.add(p.id);
+        }
+        for (const raw of page.posts) {
+          const ui: PostUi = toPostUi(raw);
+          if (ui.id !== '' && !seen.has(ui.id)) {
+            seen.add(ui.id);
+            merged.push(ui);
+          }
+        }
+        this.userPosts = merged;
+        this.userPostsCursor = page.loadMoreKey;
+        this.userPostsHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+      } catch (err) {
+      }
+      if (seq === this.userPostsSeq) {
+        this.userPostsLoading = false;
+      }
+    }
+  }
+
+  private async toggleFollow(): Promise<void> {
+    if (this.userFollowBusy) {
+      return;
+    }
+    const uname: string = this.userProfile.username;
+    if (uname === '') {
+      return;
+    }
+    const prev: UserUi = copyUserUi(this.userProfile);
+    const want: boolean = !prev.following;
+    const optimistic: UserUi = copyUserUi(prev);
+    optimistic.following = want;
+    optimistic.followerCount = optimistic.followerCount + (want ? 1 : -1);
+    if (optimistic.followerCount < 0) {
+      optimistic.followerCount = 0;
+    }
+    this.userProfile = optimistic;
+    this.userFollowBusy = true;
+    try {
+      if (want) {
+        await JikeApi.get().followUser(uname);
+      } else {
+        await JikeApi.get().unfollowUser(uname);
+      }
+      this.toast(want ? '已关注' : '已取消关注');
+    } catch (err) {
+      this.userProfile = prev;
+      const e: Error = err as Error;
+      this.toast('操作失败：' + (e.message !== undefined ? e.message : '未知错误'));
+    }
+    this.userFollowBusy = false;
+  }
+
+  /* ------------------------------ 关注 / 粉丝列表 ------------------------------ */
+
+  private openUserList(kind: string, username: string, title: string): void {
+    if (username === '') {
+      this.toast('无法获取用户列表');
+      return;
+    }
+    this.blurInput();
+    this.userListKind = kind;
+    this.userListUsername = username;
+    this.userListTitle = title;
+    this.userListUsers = [];
+    this.userListCursor = null;
+    this.userListHasMore = false;
+    this.userListError = '';
+    this.userListLoading = false;
+    this.userListLoadingMore = false;
+    this.userListSeq = this.userListSeq + 1;
+    this.pushStack('userList');
+    try {
+      this.userListScroller.scrollToIndex(0, false);
+    } catch (err) {
+    }
+    this.loadUserList(true);
+  }
+
+  private async loadUserList(reset: boolean): Promise<void> {
+    if (!reset && (this.userListLoadingMore || this.userListLoading || !this.userListHasMore || this.userListCursor === null)) {
+      return;
+    }
+    const seq: number = this.userListSeq;
+    if (reset) {
+      this.userListLoading = true;
+      this.userListError = '';
+      this.userListHasMore = false;
+      this.userListCursor = null;
+    } else {
+      this.userListLoadingMore = true;
+    }
+    try {
+      const page = this.userListKind === 'following'
+        ? await JikeApi.get().getUserFollowingList(this.userListUsername, 20, reset ? null : this.userListCursor)
+        : await JikeApi.get().getUserFollowerList(this.userListUsername, 20, reset ? null : this.userListCursor);
+      if (seq !== this.userListSeq) {
+        this.userListLoading = false;
+        this.userListLoadingMore = false;
+        return;
+      }
+      const merged: UserUi[] = reset ? [] : this.userListUsers.slice();
+      const seen: Set<string> = new Set();
+      if (!reset) {
+        for (const u of this.userListUsers) {
+          seen.add(u.username + '|' + u.id);
+        }
+      }
+      for (const u of page.users) {
+        const key: string = u.username + '|' + u.id;
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(u);
+        }
+      }
+      this.userListUsers = merged;
+      this.userListCursor = page.loadMoreKey;
+      this.userListHasMore = page.loadMoreKey !== null && page.users.length > 0;
+    } catch (err) {
+      if (seq === this.userListSeq) {
+        if (reset) {
+          const e: Error = err as Error;
+          this.userListError = e.message !== undefined ? e.message : '加载失败';
+        } else {
+          this.toast('加载更多失败');
+        }
+      }
+    }
+    if (seq === this.userListSeq) {
+      this.userListLoading = false;
+      this.userListLoadingMore = false;
+    }
+  }
+
+  private openSearch(): void {
+    this.blurInput();
+    this.keyword = '';
+    this.searchPosts = [];
+    this.searchUsers = [];
+    this.searchTopics = [];
+    this.searchDone = false;
+    this.searchError = '';
+    this.searching = false;
+    this.searchSeq = this.searchSeq + 1;
+    this.pushStack('search');
+  }
+
+  private openCompose(): void {
+    this.blurInput();
+    this.composeTopicPickerOpen = false;
+    this.screen = 'compose';
+  }
+
+  private closeTopLayer(layer: string): void {
+    const next: string[] = [];
+    for (const s of this.screenStack) {
+      if (s !== layer) {
+        next.push(s);
+      }
+    }
+    if (next.length === 0) {
+      next.push('main');
+    }
+    this.screenStack = next;
+    this.screen = next[next.length - 1];
   }
 
   private blurInput(): void {
@@ -2004,10 +2648,8 @@ struct Index {
       return;
     }
     this.detailReqSeq = this.detailReqSeq + 1;
-    const backToTopic: boolean = this.detailFromTopic;
-    this.detailFromTopic = false;
     const showTarget = (): void => {
-      this.screen = backToTopic ? 'topic' : 'main';
+      this.closeTopLayer('detail');
     };
     if (this.animEnabled) {
       this.getUIContext().animateTo({ duration: 520, curve: Curve.FastOutSlowIn }, showTarget);
@@ -2021,10 +2663,32 @@ struct Index {
       return;
     }
     this.topicReqSeq = this.topicReqSeq + 1;
-    const backToDetail: boolean = this.topicFromDetail;
-    this.topicFromDetail = false;
-    this.detailFromTopic = false;
-    this.screen = backToDetail ? 'detail' : 'main';
+    this.closeTopLayer('topic');
+  }
+
+  private closeSearch(): void {
+    if (this.screen !== 'search') {
+      return;
+    }
+    this.blurInput();
+    this.closeTopLayer('search');
+  }
+
+  private closeUser(): void {
+    if (this.screen !== 'user') {
+      return;
+    }
+    this.userReqSeq = this.userReqSeq + 1;
+    this.userPostsSeq = this.userPostsSeq + 1;
+    this.closeTopLayer('user');
+  }
+
+  private closeUserList(): void {
+    if (this.screen !== 'userList') {
+      return;
+    }
+    this.userListSeq = this.userListSeq + 1;
+    this.closeTopLayer('userList');
   }
 
   private handleScreenBack(): void {
@@ -2032,6 +2696,12 @@ struct Index {
       this.closeDetail();
     } else if (this.screen === 'topic') {
       this.closeTopic();
+    } else if (this.screen === 'search') {
+      this.closeSearch();
+    } else if (this.screen === 'user') {
+      this.closeUser();
+    } else if (this.screen === 'userList') {
+      this.closeUserList();
     } else if (this.screen === 'compose') {
       this.cancelCompose();
     } else if (this.screen === 'settings') {
@@ -2044,25 +2714,39 @@ struct Index {
       this.toast('正在发布，请稍候');
       return;
     }
-    const hasDraft: boolean = this.composeText.trim() !== '' || this.composeTopicId.trim() !== '';
+    this.blurInput();
+    const hasDraft: boolean = this.composeText.trim() !== '' || this.composeTopicId.trim() !== '' || this.composeImages.length > 0;
     if (!hasDraft) {
       this.composeText = '';
       this.composeTopicId = '';
+      this.composeTopicName = '';
+      this.composeImages = [];
+      this.composeTopicPickerOpen = false;
       this.screen = 'main';
       return;
     }
     try {
       this.getUIContext().getPromptAction().showDialog({
-        title: '放弃编辑？',
-        message: '已输入的内容不会保留。',
+        title: '保留这次编辑？',
+        message: '保存草稿后，下次打开发布页会自动恢复文字与所选圈子（图片不保留）。',
         buttons: [
           { text: '继续编辑', color: '#0A59F7' },
+          { text: '保存草稿', color: '#0A59F7' },
           { text: '放弃', color: '#D93025' }
         ]
       }).then((res) => {
         if (res.index === 1) {
+          this.saveComposeDraft();
+          this.composeTopicPickerOpen = false;
+          this.screen = 'main';
+          this.toast('草稿已保存');
+        } else if (res.index === 2) {
           this.composeText = '';
           this.composeTopicId = '';
+          this.composeTopicName = '';
+          this.composeImages = [];
+          this.composeTopicPickerOpen = false;
+          this.clearComposeDraft();
           this.screen = 'main';
         }
       }).catch(() => {
@@ -2128,18 +2812,25 @@ struct Index {
     Stack() {
       if (this.screen === 'login') {
         this.LoginView()
-      } else if (this.screen === 'main' || this.screen === 'detail' || this.screen === 'topic' || this.screen === 'compose' || this.screen === 'settings') {
-        // 主界面保活：详情/话题/发布/设置以覆盖层呈现，返回保留来源 Tab、来源页面与滚动位置
+      } else if (this.screen === 'boot' || this.screenStack.length === 0 || this.screenStack[0] !== 'main') {
+        Column() {
+          LoadingProgress().width(40).height(40)
+          Text('正在启动…').fontSize(14).fontColor(this.tc('#888888')).margin({ top: 12 })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        // 主界面保活：话题 / 搜索 / 用户主页 / 关注粉丝列表 / 详情以覆盖层按栈叠加，返回逐层保留来源页和滚动位置
         Stack() {
           Stack() {
             this.MainView()
           }
           .width('100%')
           .height('100%')
-          .visibility((this.screen === 'main' || this.screen === 'topic' || (this.screen === 'detail' && !this.detailFromTopic)) ? Visibility.Visible : Visibility.Hidden)
+          .visibility((this.screen !== 'detail' && this.screen !== 'compose' && this.screen !== 'settings') || this.detailFromTopic ? Visibility.Visible : Visibility.Hidden)
 
-          // 话题层：从动态详情点话题时作为来源页保留在详情下方；或独立打开话题页
-          if (this.screen === 'topic' || (this.screen === 'detail' && this.detailFromTopic)) {
+          if (this.screenStack.indexOf('topic') >= 0) {
             Stack() {
               this.TopicView()
             }
@@ -2148,12 +2839,46 @@ struct Index {
             .onTouch((event: TouchEvent) => {
               event.stopPropagation();
             })
-            .zIndex(this.screen === 'topic' ? 2 : 1)
-            .transition(this.slideXTransition())
+            .zIndex(this.screenStack.indexOf('topic') + 1)
           }
 
-          // 详情层：从关注/发现/话题卡片展开；一镜到底过渡回原卡片
-          if (this.screen === 'detail') {
+          if (this.screenStack.indexOf('search') >= 0) {
+            Stack() {
+              this.SearchView()
+            }
+            .width('100%')
+            .height('100%')
+            .onTouch((event: TouchEvent) => {
+              event.stopPropagation();
+            })
+            .zIndex(this.screenStack.indexOf('search') + 1)
+          }
+
+          if (this.screenStack.indexOf('user') >= 0) {
+            Stack() {
+              this.UserView()
+            }
+            .width('100%')
+            .height('100%')
+            .onTouch((event: TouchEvent) => {
+              event.stopPropagation();
+            })
+            .zIndex(this.screenStack.indexOf('user') + 1)
+          }
+
+          if (this.screenStack.indexOf('userList') >= 0) {
+            Stack() {
+              this.UserListView()
+            }
+            .width('100%')
+            .height('100%')
+            .onTouch((event: TouchEvent) => {
+              event.stopPropagation();
+            })
+            .zIndex(this.screenStack.indexOf('userList') + 1)
+          }
+
+          if (this.screenStack.indexOf('detail') >= 0) {
             Stack() {
               this.DetailView()
             }
@@ -2163,23 +2888,32 @@ struct Index {
             .onTouch((event: TouchEvent) => {
               event.stopPropagation();
             })
-            .zIndex(2)
-          } else if (this.screen === 'compose') {
-            this.ComposeView()
-          } else if (this.screen === 'settings') {
-            this.SettingsView()
+            .zIndex(this.screenStack.indexOf('detail') + 1)
+          }
+
+          if (this.screen === 'compose') {
+            Stack() {
+              this.ComposeView()
+            }
+            .width('100%')
+            .height('100%')
+            .zIndex(30)
+          }
+
+          if (this.screen === 'settings') {
+            Stack() {
+              this.SettingsView()
+            }
+            .width('100%')
+            .height('100%')
+            .onTouch((event: TouchEvent) => {
+              event.stopPropagation();
+            })
+            .zIndex(30)
           }
         }
         .width('100%')
         .height('100%')
-      } else {
-        Column() {
-          LoadingProgress().width(40).height(40)
-          Text('正在启动…').fontSize(14).fontColor(this.tc('#888888')).margin({ top: 12 })
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
       }
       if (this.storyOpen) {
         Stack() {
@@ -2190,7 +2924,7 @@ struct Index {
         .onTouch((event: TouchEvent) => {
           event.stopPropagation();
         })
-        .zIndex(10)
+        .zIndex(40)
       }
       if (this.storyComposeOpen) {
         Stack() {
@@ -2201,7 +2935,7 @@ struct Index {
         .onTouch((event: TouchEvent) => {
           event.stopPropagation();
         })
-        .zIndex(12)
+        .zIndex(42)
       }
       if (this.repostOpen) {
         this.RepostView()
@@ -2482,18 +3216,18 @@ struct Index {
   TabItem(title: string, index: number) {
     Column() {
       if (index === 0) {
-        this.LineIcon('home', 22, this.activeTab === index ? this.tc('#111111') : this.tc('#888888'))
+        this.LineIcon('home', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#7C7C82', '#A1A1A6'))
       } else if (index === 1) {
-        this.LineIcon('search', 22, this.activeTab === index ? this.tc('#111111') : this.tc('#888888'))
+        this.LineIcon('search', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#7C7C82', '#A1A1A6'))
       } else if (index === 2) {
-        this.LineIcon('bell', 22, this.activeTab === index ? this.tc('#111111') : this.tc('#888888'))
+        this.LineIcon('bell', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#7C7C82', '#A1A1A6'))
       } else {
-        this.LineIcon('user', 22, this.activeTab === index ? this.tc('#111111') : this.tc('#888888'))
+        this.LineIcon('user', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#7C7C82', '#A1A1A6'))
       }
       Text(title)
-        .fontSize(11)
+        .fontSize(12)
         .margin({ top: 3 })
-        .fontColor(this.activeTab === index ? this.tc('#111111') : this.tc('#888888'))
+        .fontColor(this.activeTab === index ? this.tc('#111111') : this.pc('#7C7C82', '#A1A1A6'))
         .fontWeight(this.activeTab === index ? FontWeight.Medium : FontWeight.Normal)
       Divider()
         .width(16)
@@ -2527,26 +3261,55 @@ struct Index {
     .backgroundColor('#FFD60A')
     .shadow({ radius: 10, color: '#40FFD60A', offsetY: 3 })
     .onClick(() => {
-      this.composeText = '';
-      this.composeTopicId = '';
-      this.screen = 'compose';
+      this.openCompose();
     })
   }
 
   @Builder
   FeedHeader() {
-    // 悬浮玻璃板块：铺在首页内容之上，宽度/尺寸适中，模糊与底栏保持同一套 bottomGlassEffect 参数
-    Column() {
-      Text('关注').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
-      Text('看看即友们的新鲜事').fontSize(11).fontColor(this.tc('#999999')).margin({ top: 1 })
+    // 标题与好友状态合并为同一块悬浮玻璃区域；向上滚动时自动收起，把阅读空间还给动态
+    Row() {
+      Text('关注')
+        .fontSize(23)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.tc('#111111'))
+        .margin({ left: 16, right: 4 })
+      Scroll() {
+        Row({ space: 6 }) {
+          this.StoryOwnItem()
+          ForEach(this.storyGroups, (group: StoryGroupUi) => {
+            this.StoryGroupItem(group)
+          }, (group: StoryGroupUi) => group.userId + '_' + group.latestAt + '_' + group.stories.length)
+          if (this.storiesLoading && this.storyGroups.length === 0) {
+            LoadingProgress()
+              .width(18)
+              .height(18)
+              .color(this.tc('#888888'))
+              .margin({ left: 2, right: 4 })
+          } else if (this.storiesLoaded && this.storyGroups.length === 0) {
+            Text('暂无关注人的状态')
+              .fontSize(10)
+              .fontColor(this.tc('#888888'))
+              .maxLines(2)
+              .width(74)
+              .margin({ left: 2, right: 4 })
+          }
+        }
+        .height('100%')
+        .padding({ left: 2, right: 10 })
+        .alignItems(VerticalAlign.Center)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .layoutWeight(1)
+      .height('100%')
     }
-    .width('36%')
-    .height(68)
-    .margin({ left: '5%', top: 10 })
-    .padding({ left: 14, right: 8 })
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Start)
-    .borderRadius(26)
+    .width('92%')
+    .height(72)
+    .margin({ left: '4%', top: 10 })
+    .borderRadius(28)
+    .alignItems(VerticalAlign.Center)
     .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
     .backgroundEffect(this.bottomGlassEffect())
     .linearGradient({
@@ -2559,11 +3322,10 @@ struct Index {
     })
     .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
     .shadow({ radius: 26, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 10 })
-    // 展开状态时被挤开：向左滑动、轻微缩小并淡出（与 Story 展开放在同一个官方 animateTo 中）
     .translate({ x: this.storyOpen ? -180 : 0 })
-    .scale({ x: this.storyOpen ? 0.86 : 1, y: this.storyOpen ? 0.86 : 1 })
+    .scale({ x: this.storyOpen ? 0.9 : 1, y: this.storyOpen ? 0.9 : 1 })
     .opacity(this.storyOpen ? 0 : 1)
-    .hitTestBehavior(HitTestMode.None)
+    .hitTestBehavior(this.storyOpen ? HitTestMode.None : HitTestMode.Default)
     .zIndex(2)
   }
 
@@ -2802,7 +3564,7 @@ struct Index {
         List({ space: 10, scroller: this.feedScroller }) {
           // 顶部占位 = 悬浮头部高度 68 + 上边距 10 + 间隔 8；首卡位于悬浮头部下方，滚动时卡片从悬浮板块下方穿过
           ListItem() {
-            Row().width('100%').height(86)
+            Row().width('100%').height(90)
           }
           ForEach(this.feed, (item: PostUi) => {
             ListItem() {
@@ -2818,6 +3580,22 @@ struct Index {
         .padding({ left: 12, right: 12 })
         .contentEndOffset(104)
         .edgeEffect(EdgeEffect.Spring)
+        .onScroll((offset: number, state: ScrollState) => {
+          if (state !== ScrollState.Scroll) {
+            this.lastFeedOffset = offset;
+            return;
+          }
+          const delta: number = offset - this.lastFeedOffset;
+          if (Math.abs(delta) < 10) {
+            return;
+          }
+          this.lastFeedOffset = offset;
+          if (delta > 0 && offset > 30 && !this.headerCollapsed) {
+            this.headerCollapsed = true;
+          } else if (delta < 0 && this.headerCollapsed) {
+            this.headerCollapsed = false;
+          }
+        })
         .onReachEnd(() => {
           if (!this.feedLoading && this.feedHasMore && this.feed.length > 0) {
             this.loadFeed(false);
@@ -2826,12 +3604,14 @@ struct Index {
       }
       Stack({ alignContent: Alignment.TopStart }) {
         this.FeedHeader()
-        this.StoriesPanel()
       }
       .width('100%')
-      .height(88)
-      .hitTestBehavior(HitTestMode.Transparent)
-      .zIndex(2)
+      .height(90)
+      .translate({ y: this.headerCollapsed ? -108 : 0 })
+      .opacity(this.headerCollapsed ? 0 : 1)
+      .animation({ duration: this.animEnabled ? 200 : 0, curve: Curve.FastOutSlowIn })
+      .hitTestBehavior(this.headerCollapsed ? HitTestMode.None : HitTestMode.Transparent)
+      .zIndex(3)
     }
     .width('100%')
     .height('100%')
@@ -2917,6 +3697,109 @@ struct Index {
     return 'p_' + scope + '_' + id + '_' + index;
   }
 
+  // 单图：按原图比例展示，限制最大高度，不再强制裁成小方块
+  private singleImgRatio(aspect: number): number {
+    if (aspect > 0) {
+      if (aspect < 0.45) { return 0.45; }
+      if (aspect > 2.4) { return 2.4; }
+      return aspect;
+    }
+    return 4 / 3;
+  }
+
+  private singleImgW(aspect: number): number {
+    const cardW: number = Math.max(220, (this.pageWidth > 0 ? this.pageWidth : 360) - 48);
+    const ratio: number = this.singleImgRatio(aspect);
+    let w: number = cardW * 0.7;
+    let h: number = w / ratio;
+    if (h > 250) { h = 250; w = h * ratio; }
+    if (h < 110) { h = 110; w = h * ratio; }
+    return Math.round(w);
+  }
+
+  private singleImgH(aspect: number): number {
+    const cardW: number = Math.max(220, (this.pageWidth > 0 ? this.pageWidth : 360) - 48);
+    const ratio: number = this.singleImgRatio(aspect);
+    let w: number = cardW * 0.7;
+    let h: number = w / ratio;
+    if (h > 250) { h = 250; w = h * ratio; }
+    if (h < 110) { h = 110; w = h * ratio; }
+    return Math.round(h);
+  }
+
+  private gridCols(count: number): number {
+    if (count === 2 || count === 4) {
+      return 2;
+    }
+    return 3;
+  }
+
+  private gridCellWidth(count: number): string {
+    return this.gridCols(count) === 2 ? '48.5%' : '32%';
+  }
+
+  private gridCellRight(count: number, index: number): string {
+    const cols: number = this.gridCols(count);
+    if (index % cols === cols - 1) {
+      return '0%';
+    }
+    return cols === 2 ? '3%' : '2%';
+  }
+
+  @Builder
+  ImageGrid(urls: string[], aspects: number[], itemId: string, scope: string) {
+    if (urls.length === 1) {
+      Stack() {
+        if (!(this.previewOpen && this.previewGroup === (scope + '_' + itemId))) {
+          Image(urls[0])
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .borderRadius(10)
+            .onTouch((event: TouchEvent) => {
+              event.stopPropagation();
+            })
+            .onClick((event: ClickEvent) => {
+              this.openFromThumb(urls[0], this.imgKey(scope, itemId, 0), event, urls, 0, scope + '_' + itemId);
+            })
+        }
+      }
+      .width(this.singleImgW(aspects.length > 0 ? aspects[0] : 0))
+      .height(this.singleImgH(aspects.length > 0 ? aspects[0] : 0))
+      .backgroundColor(this.pc('#EDEEF2', '#2C2C2E'))
+      .borderRadius(10)
+      .clip(true)
+      .margin({ top: 8 })
+    } else {
+      // 2 张等宽双列；3 张三列等宽；4 张 2×2 放大四宫格；5 张 3+2；6–9 张三列网格
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(urls, (url: string, index: number) => {
+          Stack() {
+            if (!(this.previewOpen && this.previewGroup === (scope + '_' + itemId))) {
+              Image(url)
+                .width('100%')
+                .height('100%')
+                .objectFit(ImageFit.Cover)
+                .borderRadius(8)
+                .onTouch((event: TouchEvent) => {
+                  event.stopPropagation();
+                })
+                .onClick((event: ClickEvent) => {
+                  this.openFromThumb(url, this.imgKey(scope, itemId, index), event, urls, index, scope + '_' + itemId);
+                })
+            }
+          }
+          .width(this.gridCellWidth(urls.length))
+          .aspectRatio(1)
+          .backgroundColor(this.pc('#EDEEF2', '#2C2C2E'))
+          .borderRadius(8)
+          .margin({ right: this.gridCellRight(urls.length, index), bottom: 6 })
+        }, (url: string, index: number) => itemId + '_img_' + index)
+      }
+      .margin({ top: 4 })
+    }
+  }
+
   @Builder
   PostCard(item: PostUi, scope: string) {
     if (this.screen === 'detail' && this.detailSourceScope === scope && this.detailPostId === item.id && this.detailSourceHeight > 0) {
@@ -2928,15 +3811,29 @@ struct Index {
     } else {
       Column() {
       Row() {
-        this.UserAvatar(item.avatarUrl, item.authorName, 36)
+        Stack() {
+          this.UserAvatar(item.avatarUrl, item.authorName, 36)
+        }
+        .onTouch((event: TouchEvent) => {
+          event.stopPropagation();
+        })
+        .onClick(() => {
+          this.openUser(item.authorUsername, item.authorName);
+        })
         Column() {
           Text(item.authorName === '' ? '即友' : item.authorName)
-            .fontSize(15).fontWeight(FontWeight.Medium).maxLines(1)
+            .fontSize(15).fontWeight(FontWeight.Bold).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontColor(this.tc('#111111'))
+            .onTouch((event: TouchEvent) => {
+              event.stopPropagation();
+            })
+            .onClick(() => {
+              this.openUser(item.authorUsername, item.authorName);
+            })
           if (item.topicName !== '') {
             Text('#' + item.topicName)
-              .fontSize(12)
+              .fontSize(13)
               .fontColor(this.tc('#8A6D00'))
               .margin({ top: 2 })
               .maxLines(1)
@@ -2968,58 +3865,13 @@ struct Index {
 
       if (item.content !== '') {
         Text(item.content)
-          .fontSize(15).lineHeight(22).margin({ top: 10 }).width('100%')
-          .maxLines(8).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(16).lineHeight(24).margin({ top: 8 }).width('100%')
+          .maxLines(10).textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontColor(this.tc('#111111'))
       }
 
       if (item.imageUrls.length > 0) {
-        if (item.imageUrls.length >= 6 && item.imageUrls.length <= 9) {
-          // 6–9 张图片：一行 3 张方形网格，宽度铺满卡片
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(item.imageUrls, (url: string, index: number) => {
-              Stack() {
-                if (!(this.previewOpen && this.previewKey === this.imgKey(scope, item.id, index))) {
-                  Image(url)
-                    .width('100%')
-                    .height('100%')
-                    .objectFit(ImageFit.Cover)
-                    .borderRadius(8)
-                    .onTouch((event: TouchEvent) => { event.stopPropagation(); })
-                    .onClick((event: ClickEvent) => {
-                      this.openFromThumb(url, this.imgKey(scope, item.id, index), event);
-                    })
-                }
-              }
-              .width('32%')
-              .aspectRatio(1)
-              .margin({ right: index % 3 === 2 ? 0 : '2%', bottom: 6 })
-            }, (url: string, index: number) => item.id + '_img_' + index)
-          }
-          .margin({ top: 6 })
-        } else {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(item.imageUrls, (url: string, index: number) => {
-              Stack() {
-                if (!(this.previewOpen && this.previewKey === this.imgKey(scope, item.id, index))) {
-                  Image(url)
-                    .width('100%')
-                    .height('100%')
-                    .objectFit(ImageFit.Cover)
-                    .borderRadius(8)
-                    .onTouch((event: TouchEvent) => { event.stopPropagation(); })
-                    .onClick((event: ClickEvent) => {
-                      this.openFromThumb(url, this.imgKey(scope, item.id, index), event);
-                    })
-                }
-              }
-              .width(100)
-              .height(100)
-              .margin(4)
-            }, (url: string, index: number) => item.id + '_img_' + index)
-          }
-          .margin({ top: 6 })
-        }
+        this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope)
       }
 
       if (item.targetContent !== '' || item.targetAuthorName !== '') {
@@ -3078,13 +3930,12 @@ struct Index {
       .margin({ top: 12 })
     }
     .width('100%')
-    .padding(14)
+    .padding(12)
     .backgroundColor(this.cardBg())
     .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-    .border({ width: 1.5, color: this.cardBorder() })
-    .borderRadius(16)
-    .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
+    .border({ width: 0, color: this.cardBorder() })
+    .borderRadius(14)
+    .shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
     .alignItems(HorizontalAlign.Start)
     .onAreaChange((oldValue: Area, newValue: Area) => {
       const h: number = this.areaNumber(newValue.height);
@@ -3117,12 +3968,7 @@ struct Index {
         .borderRadius(22)
         .backgroundColor(this.hasGlass ? (this.darkNow() ? '#991C1C1E' : '#CCFFFFFF') : this.barBg())
         .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({
-          angle: 165,
-          colors: this.darkNow()
-            ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]]
-            : [['#E6FFFFFF', 0.0], ['#99FFFFFF', 0.5], ['#66E3EAF5', 1.0]]
-        })
+        
         .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
         .shadow({ radius: 22, color: this.darkNow() ? '#73000000' : '#30101828', offsetY: 8 })
         .onClick(() => {
@@ -3143,10 +3989,18 @@ struct Index {
           Column() {
             Column() {
               Row() {
-                this.UserAvatar(this.detail.avatarUrl, this.detail.authorName, 40)
+                Stack() {
+                  this.UserAvatar(this.detail.avatarUrl, this.detail.authorName, 40)
+                }
+                .onClick(() => {
+                  this.openUser(this.detail.authorUsername, this.detail.authorName);
+                })
                 Column() {
-                  Text(this.detail.authorName).fontSize(16).fontWeight(FontWeight.Medium)
+                  Text(this.detail.authorName).fontSize(16).fontWeight(FontWeight.Bold)
                     .fontColor(this.tc('#111111'))
+                    .onClick(() => {
+                      this.openUser(this.detail.authorUsername, this.detail.authorName);
+                    })
                   if (this.detail.topicName !== '') {
                     Text('#' + this.detail.topicName)
                       .fontSize(12)
@@ -3183,51 +4037,7 @@ struct Index {
               }
 
               if (this.detail.imageUrls.length > 0) {
-                if (this.detail.imageUrls.length >= 6 && this.detail.imageUrls.length <= 9) {
-                  Flex({ wrap: FlexWrap.Wrap }) {
-                    ForEach(this.detail.imageUrls, (url: string, index: number) => {
-                      Stack() {
-                        if (!(this.previewOpen && this.previewKey === ('detail_' + index))) {
-                          Image(url)
-                            .width('100%')
-                            .height('100%')
-                            .objectFit(ImageFit.Cover)
-                            .borderRadius(8)
-                            .onTouch((event: TouchEvent) => { event.stopPropagation(); })
-                            .onClick((event: ClickEvent) => {
-                              this.openFromThumb(url, 'detail_' + index, event);
-                            })
-                        }
-                      }
-                      .width('32%')
-                      .aspectRatio(1)
-                      .margin({ right: index % 3 === 2 ? 0 : '2%', bottom: 6 })
-                    }, (url: string, index: number) => 'd_' + url + '_' + index)
-                  }
-                  .margin({ top: 8 })
-                } else {
-                  Flex({ wrap: FlexWrap.Wrap }) {
-                    ForEach(this.detail.imageUrls, (url: string, index: number) => {
-                      Stack() {
-                        if (!(this.previewOpen && this.previewKey === ('detail_' + index))) {
-                          Image(url)
-                            .width('100%')
-                            .height('100%')
-                            .objectFit(ImageFit.Cover)
-                            .borderRadius(8)
-                            .onTouch((event: TouchEvent) => { event.stopPropagation(); })
-                            .onClick((event: ClickEvent) => {
-                              this.openFromThumb(url, 'detail_' + index, event);
-                            })
-                        }
-                      }
-                      .width(104)
-                      .height(104)
-                      .margin(4)
-                    }, (url: string, index: number) => 'd_' + url + '_' + index)
-                  }
-                  .margin({ top: 8 })
-                }
+                this.ImageGrid(this.detail.imageUrls, this.detail.imageAspects, 'detail_' + this.detail.id, 'detail')
               }
 
               if (this.detail.targetContent !== '' || this.detail.targetAuthorName !== '') {
@@ -3299,9 +4109,8 @@ struct Index {
               .width('100%')
               .margin({ top: 14 })
             }
-            .width('100%').padding(14).backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-              .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16).shadow({ radius: 24, color: this.cardShadow(), offsetY: 8 })
+            .width('100%').padding(12).backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
+              .border({ width: 0, color: this.cardBorder() }).borderRadius(14).shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
 
 
             Column() {
@@ -3313,8 +4122,20 @@ struct Index {
                   LoadingProgress().width(20).height(20)
                   Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
                 }
+              } else if (this.detailCommentsError && this.detailComments.length === 0) {
+                Column() {
+                  Text('评论加载失败，请检查网络').fontSize(13).fontColor(this.tc('#999999'))
+                  Text('点击重试').fontSize(13).fontColor(this.tc('#0A59F7')).margin({ top: 6 })
+                    .onClick(() => {
+                      this.detailCommentsError = false;
+                      this.reloadComments();
+                    })
+                }
+                .width('100%')
+                .padding(12)
+                .alignItems(HorizontalAlign.Start)
               } else if (this.detailComments.length === 0) {
-                Text('还没有评论（或评论接口暂不可用）').fontSize(12).fontColor(this.tc('#999999')).padding(8)
+                Text('还没有评论，来抢沙发').fontSize(12).fontColor(this.tc('#999999')).padding(8)
               } else {
                 ForEach(this.detailComments, (c: CommentUi) => {
                   Row() {
@@ -3350,9 +4171,13 @@ struct Index {
                     })
                   }
                   .width('100%')
-                  .padding({ top: 10, bottom: 10 })
+                  .padding({ top: 9, bottom: 9 })
                   .border({ width: { bottom: 0.5 }, color: this.pc('#EEEEEE', '#3A3A3C') })
                   .alignItems(VerticalAlign.Top)
+                  .onClick(() => {
+                    this.replyTargetId = c.id;
+                    this.replyTargetName = c.authorName === '' ? '即友' : c.authorName;
+                  })
                 }, (c: CommentUi) => c.id + '_' + c.liked + '_' + c.likeCount)
                 if (this.detailHasMoreComments) {
                   Text(this.commentMoreLoading ? '加载评论中…' : '加载更多评论')
@@ -3365,14 +4190,13 @@ struct Index {
               }
             }
             .width('100%')
-            .padding(14)
+            .padding(12)
             .margin({ top: 10, bottom: 12 })
             .backgroundColor(this.cardBg())
             .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-            .border({ width: 1.5, color: this.cardBorder() })
-            .borderRadius(16)
-            .shadow({ radius: 24, color: this.cardShadow(), offsetY: 8 })
+            .border({ width: 0, color: this.cardBorder() })
+            .borderRadius(14)
+            .shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 4 })
@@ -3381,32 +4205,47 @@ struct Index {
         .layoutWeight(1)
         .align(Alignment.TopStart)
 
-        // 写评论与发送固定在页面最下方
-        Row() {
-          TextInput({ placeholder: '写评论…', text: this.commentDraft })
-            .layoutWeight(1)
-            .height(40)
-            .maxLength(500)
-            .enterKeyType(EnterKeyType.Send)
-            .fontColor(this.tc('#111111'))
-            .placeholderColor(this.tc('#999999'))
-            .backgroundColor(this.pc('#F4F4F6', '#2C2C2E'))
-            .borderRadius(10)
-            .onChange((value: string) => {
-              this.commentDraft = value;
-            })
-            .onSubmit(() => {
-              this.submitComment();
-            })
-          Button(this.commentSending ? '发送中' : '发送')
-            .height(40)
-            .margin({ left: 8 })
-            .backgroundColor(this.accentBg())
-            .fontColor(this.onAccent())
-            .enabled(!this.commentSending)
-            .onClick(() => {
-              this.submitComment();
-            })
+        // 写评论与发送固定在页面最下方；点击某条评论后进入回复状态
+        Column() {
+          if (this.replyTargetId !== '') {
+            Row() {
+              Text('回复 @' + this.replyTargetName).fontSize(12).fontColor(this.tc('#888888'))
+              Blank()
+              Text('取消回复').fontSize(12).fontColor(this.tc('#0A59F7')).onClick(() => {
+                this.replyTargetId = '';
+                this.replyTargetName = '';
+              })
+            }
+            .width('100%')
+            .margin({ bottom: 6 })
+          }
+          Row() {
+            TextInput({ placeholder: this.replyTargetId !== '' ? '回复 @' + this.replyTargetName + '…' : '写评论…', text: this.commentDraft })
+              .layoutWeight(1)
+              .height(40)
+              .maxLength(500)
+              .enterKeyType(EnterKeyType.Send)
+              .fontColor(this.tc('#111111'))
+              .placeholderColor(this.tc('#999999'))
+              .backgroundColor(this.pc('#F4F4F6', '#2C2C2E'))
+              .borderRadius(10)
+              .onChange((value: string) => {
+                this.commentDraft = value;
+              })
+              .onSubmit(() => {
+                this.submitComment();
+              })
+            Button(this.commentSending ? '发送中' : '发送')
+              .height(40)
+              .margin({ left: 8 })
+              .backgroundColor(this.accentBg())
+              .fontColor(this.onAccent())
+              .enabled(!this.commentSending)
+              .onClick(() => {
+                this.submitComment();
+              })
+          }
+          .width('100%')
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 24 })
@@ -3566,12 +4405,7 @@ struct Index {
         .borderRadius(22)
         .backgroundColor(this.hasGlass ? (this.darkNow() ? '#991C1C1E' : '#CCFFFFFF') : this.barBg())
         .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({
-          angle: 165,
-          colors: this.darkNow()
-            ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]]
-            : [['#E6FFFFFF', 0.0], ['#99FFFFFF', 0.5], ['#66E3EAF5', 1.0]]
-        })
+        
         .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
         .shadow({ radius: 22, color: this.darkNow() ? '#73000000' : '#30101828', offsetY: 8 })
         .systemMaterial(this.glassBar)
@@ -3713,7 +4547,7 @@ struct Index {
           .margin({ top: 10 })
           .backgroundColor(this.cardBg())
           .backgroundBlurStyle(this.cardBlur())
-          .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+          
           .border({ width: 1.5, color: this.cardBorder() })
           .borderRadius(16)
           .shadow({ radius: 24, color: this.cardShadow(), offsetY: 8 })
@@ -3746,7 +4580,7 @@ struct Index {
           .margin({ top: 8 })
           .backgroundColor(this.cardBg())
           .backgroundBlurStyle(this.cardBlur())
-          .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+          
           .border({ width: 1.5, color: this.cardBorder() })
           .borderRadius(16)
           .shadow({ radius: 24, color: this.cardShadow(), offsetY: 8 })
@@ -3797,115 +4631,370 @@ struct Index {
   }
   @Builder
   ComposeView() {
-    Column() {
-      Row() {
-        // 取消按钮独立成块（不再与标题/发布按钮共用一条玻璃栏）
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
         Row() {
-          Text('取消')
+          // 取消按钮独立成块
+          Row() {
+            Text('取消')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.tc('#111111'))
+          }
+          .height(44)
+          .padding({ left: 18, right: 18 })
+          .borderRadius(22)
+          .backgroundColor(this.hasGlass ? (this.darkNow() ? '#991C1C1E' : '#CCFFFFFF') : this.barBg())
+          .backgroundBlurStyle(this.cardBlur())
+          .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
+          .shadow({ radius: 22, color: this.darkNow() ? '#73000000' : '#30101828', offsetY: 8 })
+          .systemMaterial(this.glassBar)
+          .onClick(() => {
+            this.handleScreenBack();
+          })
+
+          Blank()
+
+          Text('发布动态').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+
+          Blank()
+
+          Button(this.composeSending ? '发布中' : '发布')
+            .height(44)
+            .padding({ left: 22, right: 22 })
+            .borderRadius(22)
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.tc('#111111'))
+            .backgroundColor(this.accentBg())
+            .fontColor(this.onAccent())
+            .enabled(!this.composeSending)
+            .onClick(() => {
+              this.submitPost();
+            })
         }
-        .height(44)
-        .padding({ left: 18, right: 18 })
-        .borderRadius(22)
-        .backgroundColor(this.hasGlass ? (this.darkNow() ? '#991C1C1E' : '#CCFFFFFF') : this.barBg())
-        .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({
-          angle: 165,
-          colors: this.darkNow()
-            ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]]
-            : [['#E6FFFFFF', 0.0], ['#99FFFFFF', 0.5], ['#66E3EAF5', 1.0]]
-        })
-        .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
-        .shadow({ radius: 22, color: this.darkNow() ? '#73000000' : '#30101828', offsetY: 8 })
-        .systemMaterial(this.glassBar)
-        .onClick(() => {
-          this.handleScreenBack();
-        })
-
-        Blank()
-
-        Button(this.composeSending ? '发布中' : '发布')
-          .height(44)
-          .padding({ left: 22, right: 22 })
-          .borderRadius(22)
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .backgroundColor(this.accentBg())
-          .fontColor(this.onAccent())
-          .enabled(!this.composeSending)
-          .onClick(() => {
-            this.submitPost();
-          })
-      }
-      .width('92%')
-      .margin({ top: 10, bottom: 6 })
-      .alignItems(VerticalAlign.Center)
-      // 用 Scroll 包住表单：键盘弹起、可视区域变矮时仍可上下滚动
-      Scroll() {
-        Column() {
+        .width('92%')
+        .margin({ top: 10, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+        // 用 Scroll 包住表单：键盘弹起、可视区域变矮时仍可上下滚动
+        Scroll() {
           Column() {
-            TextArea({ placeholder: '分享此刻的想法…', text: this.composeText })
+            Column() {
+              TextArea({ placeholder: '分享此刻的想法…', text: this.composeText })
+                .width('100%')
+                .height(150)
+                .maxLength(2000)
+                .fontSize(16)
+                .fontColor(this.tc('#111111'))
+                .placeholderColor(this.tc('#999999'))
+                .backgroundColor(Color.Transparent)
+                .borderRadius(0)
+                .onChange((value: string) => {
+                  this.composeText = value;
+                  this.saveComposeDraft();
+                })
+              Row() {
+                Blank()
+                Text(this.composeText.length + ' / 2000')
+                  .fontSize(11).fontColor(this.tc('#999999'))
+              }
               .width('100%')
-              .height(180)
-              .maxLength(2000)
-              .fontSize(15)
-              .fontColor(this.tc('#111111'))
-              .placeholderColor(this.tc('#999999'))
-              .backgroundColor(this.pc('#F4F4F6', '#2C2C2E'))
-              .borderRadius(10)
-              .onChange((value: string) => {
-                this.composeText = value;
-              })
-            Row() {
-              Blank()
-              Text(this.composeText.length + ' / 2000')
-                .fontSize(11).fontColor(this.tc('#999999'))
+
+              // 已选图片九宫格预览 + 添加图片入口
+              if (this.composeImages.length > 0) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.composeImages, (uri: string, index: number) => {
+                    Stack({ alignContent: Alignment.TopEnd }) {
+                      Image(uri)
+                        .width('100%')
+                        .height('100%')
+                        .objectFit(ImageFit.Cover)
+                        .borderRadius(8)
+                      Text('✕')
+                        .fontSize(11)
+                        .fontColor('#FFFFFF')
+                        .width(20)
+                        .height(20)
+                        .textAlign(TextAlign.Center)
+                        .backgroundColor('#99000000')
+                        .borderRadius(10)
+                        .margin({ top: 3, right: 3 })
+                        .onClick(() => {
+                          this.removeComposeImage(index);
+                        })
+                    }
+                    .width('31.5%')
+                    .aspectRatio(1)
+                    .margin({ right: index % 3 === 2 ? '0%' : '2.75%', bottom: 6 })
+                  }, (uri: string, index: number) => uri + '_' + index)
+                }
+                .width('100%')
+                .margin({ top: 8 })
+              }
+
+              // 添加图片按钮
+              if (this.composeImages.length < 9) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  Column() {
+                    SymbolGlyph($r('sys.symbol.plus'))
+                      .fontSize(22)
+                      .fontColor([this.tc('#888888')])
+                    Text(this.composeImages.length === 0 ? '添加图片' : '继续添加')
+                      .fontSize(11)
+                      .fontColor(this.tc('#888888'))
+                      .margin({ top: 4 })
+                  }
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(HorizontalAlign.Center)
+                  .width(this.composeImages.length === 0 ? 92 : 76)
+                  .height(this.composeImages.length === 0 ? 92 : 76)
+                  .backgroundColor(this.pc('#F4F4F6', '#2C2C2E'))
+                  .borderRadius(10)
+                  .onClick(() => {
+                    this.pickComposeImages();
+                  })
+                  Text('最多 9 张，可左右滑动查看大图')
+                    .fontSize(11)
+                    .fontColor(this.tc('#999999'))
+                    .margin({ left: 10, top: 6 })
+                }
+                .width('100%')
+                .margin({ top: 4 })
+              }
+
+              Divider().strokeWidth(0.5).color(this.pc('#EEEEEE', '#3A3A3C')).margin({ top: 10, bottom: 10 })
+
+              // 圈子选择：不再要求用户手填圈子 ID
+              Row() {
+                if (this.composeTopicName !== '') {
+                  Row({ space: 4 }) {
+                    Text('#' + this.composeTopicName)
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.tc('#8A6D00'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ maxWidth: 180 })
+                    Text('✕')
+                      .fontSize(11)
+                      .fontColor(this.tc('#8A6D00'))
+                      .padding({ left: 4 })
+                      .onClick(() => {
+                        this.clearComposeTopic();
+                      })
+                  }
+                  .padding({ left: 12, right: 10, top: 7, bottom: 7 })
+                  .borderRadius(16)
+                  .backgroundColor(this.pc('#FFF4CC', '#3A3320'))
+                  .onClick(() => {
+                    this.openTopicPicker();
+                  })
+                } else {
+                  Row({ space: 5 }) {
+                    Text('#')
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.tc('#111111'))
+                    Text('选择圈子')
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.tc('#111111'))
+                  }
+                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                  .borderRadius(16)
+                  .backgroundColor(this.pc('#F1F2F4', '#252528'))
+                  .onClick(() => {
+                    this.openTopicPicker();
+                  })
+                }
+                Blank()
+                Text('图片 ' + this.composeImages.length + ' / 9')
+                  .fontSize(12)
+                  .fontColor(this.tc('#999999'))
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Text(this.composeTopicName !== '' ? '发布后会同步到「' + this.composeTopicName + '」圈子' : '不选圈子时，动态发布到个人主页')
+                .fontSize(11)
+                .fontColor(this.tc('#999999'))
+                .margin({ top: 8 })
+                .width('100%')
             }
             .width('100%')
-            .margin({ top: 4 })
-            TextInput({ placeholder: '圈子 ID（可选，填了就是发到该圈子）', text: this.composeTopicId })
-              .width('100%')
-              .height(40)
-              .margin({ top: 8 })
-              .fontColor(this.tc('#111111'))
-              .placeholderColor(this.tc('#999999'))
-              .backgroundColor(this.pc('#F4F4F6', '#2C2C2E'))
-              .borderRadius(10)
-              .onChange((value: string) => {
-                this.composeTopicId = value;
-              })
-            Text('提示：圈子 ID 为可选项，不填则发布到个人动态。')
-              .fontSize(11).fontColor(this.tc('#999999')).margin({ top: 8 }).width('100%')
+            .padding(14)
+            .margin({ top: 8 })
+            .backgroundColor(this.cardBg())
+            .backgroundBlurStyle(this.cardBlur())
+            .border({ width: 0, color: this.cardBorder() })
+            .borderRadius(14)
+            .shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
           }
           .width('100%')
-          .padding(14)
-          .margin({ top: 8 })
-          .backgroundColor(this.cardBg())
-          .backgroundBlurStyle(this.cardBlur())
-          .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-          .border({ width: 1.5, color: this.cardBorder() })
-          .borderRadius(16)
-          .shadow({ radius: 24, color: this.cardShadow(), offsetY: 8 })
+          .padding({ left: 12, right: 12, top: 4, bottom: 24 })
         }
         .width('100%')
-        .padding({ left: 12, right: 12, top: 4, bottom: 24 })
+        .layoutWeight(1)
+        .align(Alignment.TopStart)
+        .edgeEffect(EdgeEffect.Spring)
       }
       .width('100%')
-      .layoutWeight(1)
-      .align(Alignment.TopStart)
-      .edgeEffect(EdgeEffect.Spring)
+      .height('100%')
+
+      // 圈子选择弹窗：最近使用 + 圈子搜索
+      if (this.composeTopicPickerOpen) {
+        Stack() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#66000000')
+            .onClick(() => {
+              this.composeTopicPickerOpen = false;
+              this.blurInput();
+            })
+          Column() {
+            Row() {
+              Text('选择圈子').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+              Blank()
+              Text('关闭').fontSize(14).fontColor(this.tc('#0A59F7')).onClick(() => {
+                this.composeTopicPickerOpen = false;
+                this.blurInput();
+              })
+            }
+            .width('100%')
+            .margin({ bottom: 10 })
+            Row() {
+              TextInput({ placeholder: '搜索圈子名称', text: this.composeTopicKeyword })
+                .layoutWeight(1)
+                .height(40)
+                .fontSize(14)
+                .fontColor(this.tc('#111111'))
+                .placeholderColor(this.tc('#999999'))
+                .backgroundColor(this.pc('#F4F4F6', '#2C2C2E'))
+                .borderRadius(10)
+                .onChange((value: string) => {
+                  this.composeTopicKeyword = value;
+                })
+                .onSubmit(() => {
+                  this.searchComposeTopics();
+                })
+              Button('搜索')
+                .height(40)
+                .margin({ left: 8 })
+                .backgroundColor(this.accentBg())
+                .fontColor(this.onAccent())
+                .onClick(() => {
+                  this.searchComposeTopics();
+                })
+            }
+            .width('100%')
+
+            Scroll() {
+              Column() {
+                if (this.composeTopicSearching) {
+                  Row() {
+                    LoadingProgress().width(18).height(18)
+                    Text('搜索圈子中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+                  }
+                  .margin({ top: 14 })
+                } else if (this.composeTopicKeyword.trim() === '') {
+                  if (this.recentTopics.length > 0) {
+                    Text('最近使用')
+                      .fontSize(12).fontColor(this.tc('#999999')).width('100%').margin({ top: 12, bottom: 8 })
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(this.recentTopics, (t: TopicUi) => {
+                        Text('#' + t.content)
+                          .fontSize(13)
+                          .fontColor(this.tc('#111111'))
+                          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                          .backgroundColor(this.pc('#F1F2F4', '#252528'))
+                          .borderRadius(16)
+                          .margin({ right: 8, bottom: 8 })
+                          .onClick(() => {
+                            this.selectComposeTopic(t.id, t.content);
+                          })
+                      }, (t: TopicUi) => 'recent_' + t.id)
+                    }
+                    .width('100%')
+                  } else {
+                    Text('输入关键词搜索圈子，选择后动态会同步发布到该圈子').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 16 })
+                  }
+                } else if (this.composeTopicResults.length > 0) {
+                  ForEach(this.composeTopicResults, (t: TopicUi) => {
+                    Row() {
+                      this.UserAvatar('', t.content, 32)
+                      Column() {
+                        Text(t.content).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
+                        if (t.briefIntro !== '') {
+                          Text(t.briefIntro).fontSize(11).fontColor(this.tc('#999999')).maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .margin({ left: 10 })
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding({ top: 9, bottom: 9 })
+                    .onClick(() => {
+                      this.selectComposeTopic(t.id, t.content);
+                    })
+                  }, (t: TopicUi) => 'pick_' + t.id)
+                } else {
+                  Text('没有找到相关圈子').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 16 })
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
+            .layoutWeight(1)
+            .margin({ top: 8 })
+            .align(Alignment.TopStart)
+
+            Row() {
+              Text('不添加到圈子').fontSize(13).fontColor(this.tc('#888888')).onClick(() => {
+                this.clearComposeTopic();
+              })
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 12 })
+          }
+          .width('100%')
+          .height('72%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 18 })
+          .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
+          .borderRadius({ topLeft: 22, topRight: 22 })
+          .shadow({ radius: 24, color: '#40000000', offsetY: -4 })
+        }
+        .width('100%')
+        .height('100%')
+        .zIndex(5)
+      }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
     .transition(this.slideYTransition())
   }
+
   @Builder
   SearchView() {
     Column() {
       Row() {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(20)
+            .fontColor([this.tc('#111111')])
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(this.pc('#F1F2F4', '#252528'))
+        .margin({ right: 8 })
+        .onClick(() => {
+          this.closeSearch();
+        })
         TextInput({ placeholder: '搜索动态 / 用户 / 圈子', text: this.keyword })
           .layoutWeight(1)
           .height(40)
@@ -3932,19 +5021,7 @@ struct Index {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .margin({ top: 6, bottom: 4 })
       .borderRadius(24)
-      .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
-      .backgroundBlurStyle(this.hasGlass ? BlurStyle.NONE : this.cardBlur())
-        .linearGradient({
-          angle: 180,
-          colors: this.hasGlass
-            ? [['#00000000', 0.0], ['#00000000', 1.0]]
-            : (this.darkNow()
-              ? [['#733A3A40', 0.0], ['#401F1F22', 0.35], ['#26141416', 0.72], ['#3D2C2C2E', 1.0]]
-              : [['#B8FFFFFF', 0.0], ['#5CFFFFFF', 0.32], ['#33E6EEF8', 0.72], ['#4DFFFFFF', 1.0]])
-        })
-      .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
-      .shadow({ radius: 28, color: this.darkNow() ? '#73000000' : '#38101828', offsetY: 10 })
-      .systemMaterial(this.glassBar)
+      .backgroundColor(this.pc('#FFFFFF', '#000000'))
 
       if (this.searching) {
         Row() {
@@ -3992,11 +5069,13 @@ struct Index {
                 .padding(10)
                 .backgroundColor(this.cardBg())
                 .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-                .border({ width: 1.5, color: this.cardBorder() })
+                .border({ width: 0, color: this.cardBorder() })
                 .borderRadius(14)
-                .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
+                .shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
                 .margin({ bottom: 8 })
+                .onClick(() => {
+                  this.openUser(u.username, u.screenName);
+                })
               }, (u: UserUi) => 'u_' + u.username)
             }
             if (this.searchTopics.length > 0) {
@@ -4007,7 +5086,7 @@ struct Index {
                 Column() {
                   Text(t.content).fontSize(14).fontWeight(FontWeight.Medium).width('100%')
                     .fontColor(this.tc('#111111'))
-                  Text('id：' + t.id + ' · ' + t.followersCount + ' 人关注')
+                  Text(this.displayHandle(t.id, t.id) !== '' ? this.displayHandle(t.id, t.id) + ' · ' + t.followersCount + ' 人关注' : t.followersCount + ' 人关注')
                     .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 2 })
                   if (t.briefIntro !== '') {
                     Text(t.briefIntro).fontSize(12).fontColor(this.tc('#666666')).width('100%').margin({ top: 4 }).maxLines(2)
@@ -4017,12 +5096,15 @@ struct Index {
                 .padding(10)
                 .backgroundColor(this.cardBg())
                 .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+        
                 .border({ width: 1.5, color: this.cardBorder() })
                 .borderRadius(14)
                 .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
                 .margin({ bottom: 8 })
                 .alignItems(HorizontalAlign.Start)
+                .onClick(() => {
+                  this.openTopic(t.id, t.content);
+                })
               }, (t: TopicUi) => 't_' + t.id)
             }
             if (this.searchPosts.length === 0 && this.searchUsers.length === 0 && this.searchTopics.length === 0) {
@@ -4040,40 +5122,63 @@ struct Index {
     .width('100%')
     .height('100%')
     .padding({ top: 10 })
+    .backgroundColor(this.pc('#FFFFFF', '#000000'))
     .transition(this.tabTransition())
   }
 
   @Builder
   DiscoverHeader() {
-    Row() {
-      Column() {
-        Text('发现').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
-        Text('动态广场 · 随机逛逛圈子').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 2 })
-      }
-      .alignItems(HorizontalAlign.Start)
-      Blank()
-      Row({ space: 5 }) {
-        if (this.discoverLoading) {
-          LoadingProgress().width(15).height(15)
+    Column() {
+      Row() {
+        Column() {
+          Text('发现').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+          Text('动态广场 · 随机逛逛圈子').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 2 })
         }
-        Text(this.discoverLoading ? '换一批中' : '换一批')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.tc('#111111'))
+        .alignItems(HorizontalAlign.Start)
+        Blank()
+        Row({ space: 5 }) {
+          if (this.discoverLoading) {
+            LoadingProgress().width(15).height(15)
+          }
+          Text(this.discoverLoading ? '换一批中' : '换一批')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.tc('#111111'))
+        }
+        .height(34)
+        .padding({ left: 14, right: 14 })
+        .borderRadius(17)
+        .backgroundColor(this.pc('#F1F2F4', '#252528'))
+        .border({ width: 1, color: this.pc('#E4E6EB', '#35353A') })
+        .opacity(this.discoverLoading ? 0.55 : 1)
+        .onClick(() => {
+          this.loadDiscover(true);
+        })
       }
-      .height(34)
-      .padding({ left: 14, right: 14 })
-      .borderRadius(17)
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 发现页顶部搜索入口：点击进入搜索页，支持动态、用户和圈子
+      Row({ space: 8 }) {
+        this.LineIcon('search', 16, this.tc('#888888'))
+        Text('搜索动态、用户和圈子')
+          .fontSize(14)
+          .fontColor(this.tc('#888888'))
+        Blank()
+      }
+      .width('100%')
+      .height(40)
+      .padding({ left: 12, right: 12 })
+      .margin({ top: 10 })
+      .borderRadius(20)
       .backgroundColor(this.pc('#F1F2F4', '#252528'))
-      .border({ width: 1, color: this.pc('#E4E6EB', '#35353A') })
-      .opacity(this.discoverLoading ? 0.55 : 1)
+      .alignItems(VerticalAlign.Center)
       .onClick(() => {
-        this.loadDiscover(true);
+        this.openSearch();
       })
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 14, bottom: 8 })
-    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -4192,12 +5297,7 @@ struct Index {
         .borderRadius(22)
         .backgroundColor(this.hasGlass ? (this.darkNow() ? '#991C1C1E' : '#CCFFFFFF') : this.barBg())
         .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({
-          angle: 165,
-          colors: this.darkNow()
-            ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]]
-            : [['#E6FFFFFF', 0.0], ['#99FFFFFF', 0.5], ['#66E3EAF5', 1.0]]
-        })
+        
         .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
         .shadow({ radius: 22, color: this.darkNow() ? '#73000000' : '#30101828', offsetY: 8 })
         .onClick(() => {
@@ -4309,52 +5409,55 @@ struct Index {
     .alignItems(HorizontalAlign.Center)
     .transition(this.slideXTransition())
   }
+  private noticeEmptyText(): string {
+    if (this.noticeCategory === 'comment') {
+      return '暂无评论和回复';
+    }
+    if (this.noticeCategory === 'like') {
+      return '暂无赞和收藏';
+    }
+    if (this.noticeCategory === 'mention') {
+      return '暂时没有人提到你';
+    }
+    return '暂无新增关注';
+  }
+
+  @Builder
+  NoticeTabItem(title: string, key: string) {
+    Column() {
+      Text(title)
+        .fontSize(14)
+        .fontWeight(this.noticeCategory === key ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.noticeCategory === key ? this.tc('#111111') : this.tc('#888888'))
+        .maxLines(1)
+      Row()
+        .width(22)
+        .height(3)
+        .borderRadius(1.5)
+        .backgroundColor('#FFD60A')
+        .margin({ top: 5 })
+        .opacity(this.noticeCategory === key ? 1 : 0)
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: 6, bottom: 8 })
+    .onClick(() => {
+      this.switchNoticeCategory(key);
+    })
+  }
+
   @Builder
   NoticeView() {
     Column() {
-      // 只保留「点赞 / 提到你」两类，顶部不再放「通知」标题和刷新按钮
+      // 四类通知：评论与回复 / 赞和收藏 / @我的 / 新增关注
       Row() {
-        Column() {
-          Text('点赞')
-            .fontSize(16)
-            .fontWeight(this.noticeCategory === 'like' ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.noticeCategory === 'like' ? this.tc('#111111') : this.tc('#888888'))
-          Row()
-            .width(22)
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor('#FFD60A')
-            .margin({ top: 5 })
-            .opacity(this.noticeCategory === 'like' ? 1 : 0)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Center)
-        .padding({ top: 6, bottom: 8 })
-        .onClick(() => {
-          this.switchNoticeCategory('like');
-        })
-        Column() {
-          Text('提到你')
-            .fontSize(16)
-            .fontWeight(this.noticeCategory === 'mention' ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.noticeCategory === 'mention' ? this.tc('#111111') : this.tc('#888888'))
-          Row()
-            .width(22)
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor('#FFD60A')
-            .margin({ top: 5 })
-            .opacity(this.noticeCategory === 'mention' ? 1 : 0)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Center)
-        .padding({ top: 6, bottom: 8 })
-        .onClick(() => {
-          this.switchNoticeCategory('mention');
-        })
+        this.NoticeTabItem('评论与回复', 'comment')
+        this.NoticeTabItem('赞和收藏', 'like')
+        this.NoticeTabItem('@我的', 'mention')
+        this.NoticeTabItem('新增关注', 'follow')
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 6 })
+      .padding({ left: 8, right: 8, top: 6 })
       Divider()
         .strokeWidth(0.5)
         .color(this.pc('#E6E8EC', '#2A2A2E'))
@@ -4381,7 +5484,7 @@ struct Index {
         .padding(24)
       } else if (this.filteredNotices().length === 0) {
         Column() {
-          Text(this.noticeCategory === 'like' ? '暂无点赞消息' : '暂无提到你的消息')
+          Text(this.noticeEmptyText())
             .fontSize(13)
             .fontColor(this.tc('#999999'))
           if (this.noticesHasMore) {
@@ -4423,7 +5526,7 @@ struct Index {
                         .fontSize(13).fontColor(this.tc('#444444')).margin({ top: 4 }).width('100%')
                         .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
                     }
-                    if (n.isLike || n.isMention) {
+                    if (n.targetId !== '' || n.targetText !== '' || n.targetImageUrl !== '') {
                       // 点赞 / 评论 / 提到等消息下方：相关动态的缩略图 + 部分文字预览
                       if (!n.isLike) {
                         Text('原动态')
@@ -4466,6 +5569,9 @@ struct Index {
                       .backgroundColor(this.pc('#F5F6F8', '#1D1D1F'))
                       .borderRadius(10)
                       .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        this.openDetailById(n.targetId);
+                      })
                     }
                   }
                   .layoutWeight(1)
@@ -4579,7 +5685,7 @@ struct Index {
           }
           .width('100%').padding(14)
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+        
           .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
           .alignItems(HorizontalAlign.Start)
@@ -4617,7 +5723,7 @@ struct Index {
           }
           .width('100%').padding(14).margin({ top: 10 })
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+        
           .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
           .alignItems(HorizontalAlign.Start)
@@ -4639,7 +5745,7 @@ struct Index {
           }
           .width('100%').padding(14).margin({ top: 10 })
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+        
           .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
 
@@ -4658,12 +5764,12 @@ struct Index {
             Text('默认：跟随系统 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('jikémon v0.1.0 · 非官方 HarmonyOS 第三方客户端，仅供学习研究；接口来自网页版，可能随官方更新失效。')
+            Text('jikémon v1.0.0 · 非官方 HarmonyOS 第三方客户端，仅供学习研究；接口来自网页版，可能随官方更新失效。')
               .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
           }
           .width('100%').padding(14).margin({ top: 10 })
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+        
           .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
           .alignItems(HorizontalAlign.Start)
@@ -4675,7 +5781,7 @@ struct Index {
             .margin({ top: 10, bottom: 30 })
             .backgroundColor(this.cardBg())
             .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+        
             .border({ width: 1.5, color: this.cardBorder() })
             .borderRadius(16)
             .fontColor(this.tc('#D93025'))
@@ -4714,6 +5820,334 @@ struct Index {
     return '@' + u;
   }
   @Builder
+  UserView() {
+    Column() {
+      Row() {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(20)
+            .fontColor([this.tc('#111111')])
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(this.pc('#F1F2F4', '#252528'))
+        .onClick(() => {
+          this.closeUser();
+        })
+        Text(this.userProfile.screenName !== '' ? this.userProfile.screenName : '用户主页')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.tc('#111111'))
+          .margin({ left: 10 })
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 16, top: 10, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.userLoading && this.userProfile.id === '') {
+        Column() {
+          LoadingProgress().width(28).height(28)
+          Text('正在加载用户主页…').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 8 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.userError !== '' && this.userProfile.id === '') {
+        Column() {
+          Text(this.userError).fontSize(13).fontColor(this.tc('#D93025')).textAlign(TextAlign.Center)
+          Text('点击重试')
+            .fontSize(13)
+            .fontColor(this.tc('#0A59F7'))
+            .margin({ top: 10 })
+            .onClick(() => {
+              this.openUser(this.userProfile.username, this.userProfile.screenName);
+            })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding(24)
+      } else {
+        List({ scroller: this.userScroller }) {
+          ListItem() {
+            Column() {
+              Row() {
+                this.UserAvatar(this.userProfile.avatarUrl, this.userProfile.screenName, 56)
+                Column() {
+                  Text(this.userProfile.screenName !== '' ? this.userProfile.screenName : '即友')
+                    .fontSize(18)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.tc('#111111'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (this.displayHandle(this.userProfile.username, this.userProfile.id) !== '') {
+                    Text(this.displayHandle(this.userProfile.username, this.userProfile.id))
+                      .fontSize(12)
+                      .fontColor(this.tc('#999999'))
+                      .margin({ top: 3 })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                .margin({ left: 12 })
+                Button(this.userFollowBusy ? '处理中…' : (this.userProfile.following ? '已关注' : '关注'))
+                  .fontSize(14)
+                  .height(34)
+                  .padding({ left: 18, right: 18 })
+                  .backgroundColor(this.userProfile.following ? this.pc('#F1F2F4', '#2C2C2E') : this.accentBg())
+                  .fontColor(this.userProfile.following ? this.tc('#111111') : this.onAccent())
+                  .enabled(!this.userFollowBusy)
+                  .onClick(() => {
+                    this.toggleFollow();
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              if (this.userProfile.bio !== '') {
+                Text(this.userProfile.bio)
+                  .fontSize(14)
+                  .lineHeight(20)
+                  .fontColor(this.tc('#444444'))
+                  .margin({ top: 10 })
+                  .width('100%')
+              }
+
+              Row() {
+                Column() {
+                  Text(String(this.userProfile.followingCount)).fontSize(17).fontWeight(FontWeight.Bold)
+                    .fontColor(this.tc('#111111'))
+                  Text('关注').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })
+                }
+                .layoutWeight(1)
+                .onClick(() => {
+                  this.openUserList('following', this.userProfile.username, 'TA的关注');
+                })
+                Column() {
+                  Text(String(this.userProfile.followerCount)).fontSize(17).fontWeight(FontWeight.Bold)
+                    .fontColor(this.tc('#111111'))
+                  Text('粉丝').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })
+                }
+                .layoutWeight(1)
+                .onClick(() => {
+                  this.openUserList('follower', this.userProfile.username, 'TA的粉丝');
+                })
+                Column() {
+                  Text(String(this.userProfile.postCount > 0 ? this.userProfile.postCount : this.userPosts.length))
+                    .fontSize(17).fontWeight(FontWeight.Bold)
+                    .fontColor(this.tc('#111111'))
+                  Text('动态').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })
+                }
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .margin({ top: 16 })
+
+              Row() {
+                Text('TA 的动态').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                Blank()
+                if (this.userPosts.length > 0) {
+                  Text('已加载 ' + String(this.userPosts.length) + ' 条').fontSize(12).fontColor(this.tc('#999999'))
+                }
+              }
+              .width('100%')
+              .margin({ top: 18, bottom: 6 })
+              .alignItems(VerticalAlign.Center)
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+            .alignItems(HorizontalAlign.Start)
+          }
+
+          ForEach(this.userPosts, (item: PostUi) => {
+            ListItem() {
+              Column() {
+                this.PostCard(item, 'user')
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16 })
+              .margin({ bottom: 10 })
+            }
+          }, (item: PostUi) => 'user_' + item.id + '_' + item.liked + '_' + item.likeCount + '_' + item.commentCount)
+
+          ListItem() {
+            Row() {
+              if (this.userPostsLoading) {
+                LoadingProgress().width(18).height(18)
+                Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+              } else if (this.userPostsHasMore) {
+                Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+              } else if (this.userPosts.length > 0) {
+                Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
+              } else {
+                Text('TA 还没有发布动态').fontSize(12).fontColor(this.tc('#999999'))
+              }
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 12, bottom: 24 })
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onReachEnd(() => {
+          if (this.userPosts.length > 0 && this.userPostsHasMore && !this.userPostsLoading) {
+            this.loadUserPosts(this.userProfile.username, false);
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.pc('#FFFFFF', '#000000'))
+    .transition(this.slideXTransition())
+  }
+
+  @Builder
+  UserListView() {
+    Column() {
+      Row() {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(20)
+            .fontColor([this.tc('#111111')])
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .backgroundColor(this.pc('#F1F2F4', '#252528'))
+        .onClick(() => {
+          this.closeUserList();
+        })
+        Text(this.userListTitle !== '' ? this.userListTitle : '用户列表')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.tc('#111111'))
+          .margin({ left: 10 })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 16, top: 10, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.userListLoading && this.userListUsers.length === 0) {
+        Column() {
+          LoadingProgress().width(28).height(28)
+          Text('正在加载…').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 8 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.userListError !== '' && this.userListUsers.length === 0) {
+        Column() {
+          Text(this.userListError).fontSize(13).fontColor(this.tc('#D93025')).textAlign(TextAlign.Center)
+          Text('点击重试')
+            .fontSize(13)
+            .fontColor(this.tc('#0A59F7'))
+            .margin({ top: 10 })
+            .onClick(() => {
+              this.loadUserList(true);
+            })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding(24)
+      } else if (this.userListUsers.length === 0) {
+        Column() {
+          Text(this.userListKind === 'following' ? '还没有关注任何人' : '还没有粉丝')
+            .fontSize(13)
+            .fontColor(this.tc('#999999'))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding(24)
+      } else {
+        List({ scroller: this.userListScroller }) {
+          ForEach(this.userListUsers, (u: UserUi) => {
+            ListItem() {
+              Row() {
+                this.UserAvatar(u.avatarUrl, u.screenName, 44)
+                Column() {
+                  Text(u.screenName !== '' ? u.screenName : '即友')
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.tc('#111111'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (u.bio !== '') {
+                    Text(u.bio)
+                      .fontSize(12)
+                      .fontColor(this.tc('#888888'))
+                      .margin({ top: 3 })
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  } else if (this.displayHandle(u.username, u.id) !== '') {
+                    Text(this.displayHandle(u.username, u.id))
+                      .fontSize(12)
+                      .fontColor(this.tc('#999999'))
+                      .margin({ top: 3 })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                .margin({ left: 12 })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.openUser(u.username, u.screenName);
+              })
+            }
+          }, (u: UserUi) => 'ul_' + u.username + '_' + u.id)
+          ListItem() {
+            Row() {
+              if (this.userListLoadingMore) {
+                LoadingProgress().width(18).height(18)
+                Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+              } else if (this.userListHasMore) {
+                Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+              } else {
+                Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
+              }
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 12, bottom: 24 })
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onReachEnd(() => {
+          if (this.userListHasMore && !this.userListLoading && !this.userListLoadingMore) {
+            this.loadUserList(false);
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.pc('#FFFFFF', '#000000'))
+    .transition(this.slideXTransition())
+  }
+
+  private myUsername(): string {
+    return this.profile.username !== '' ? this.profile.username : this.profile.id;
+  }
+
+  @Builder
   MeView() {
     List() {
       ListItem() {
@@ -4746,8 +6180,7 @@ struct Index {
                 .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                 .backgroundColor(this.cardBg())
                 .backgroundBlurStyle(this.cardBlur())
-                .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-                .border({ width: 1.5, color: this.cardBorder() })
+                .border({ width: 0, color: this.cardBorder() })
                 .borderRadius(16)
                 .onClick(() => {
                   this.screen = 'settings';
@@ -4766,14 +6199,20 @@ struct Index {
                 Text('关注').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })
               }
               .layoutWeight(1)
+              .onClick(() => {
+                this.openUserList('following', this.myUsername(), '我的关注');
+              })
               Column() {
                 Text(String(this.profile.followerCount)).fontSize(17).fontWeight(FontWeight.Bold)
                   .fontColor(this.tc('#111111'))
                 Text('粉丝').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })
               }
               .layoutWeight(1)
+              .onClick(() => {
+                this.openUserList('follower', this.myUsername(), '我的粉丝');
+              })
               Column() {
-                Text(String(this.myPostsLoaded ? this.myPosts.length : this.profile.postCount)).fontSize(17).fontWeight(FontWeight.Bold)
+                Text(String(this.profilePostTotal > 0 ? this.profilePostTotal : this.myPosts.length)).fontSize(17).fontWeight(FontWeight.Bold)
                   .fontColor(this.tc('#111111'))
                 Text('动态').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })
               }
@@ -4783,14 +6222,15 @@ struct Index {
             .margin({ top: 16 })
           }
 
-          // 我的动态：展示全部动态（自动翻页拉全 + 懒加载，避免一次创建过多卡片）
+          // 我的动态：首屏 20 条 + 触底分页 + 本地缓存
           Column() {
             Row() {
               Text('我的动态').fontSize(15).fontWeight(FontWeight.Bold)
                 .fontColor(this.tc('#111111'))
               Blank()
-              if (this.myPosts.length > 0) {
-                Text('共 ' + this.myPosts.length + ' 条').fontSize(12).fontColor(this.tc('#999999'))
+              if (this.profilePostTotal > 0 || this.myPosts.length > 0) {
+                Text('共 ' + String(this.profilePostTotal > 0 ? this.profilePostTotal : this.myPosts.length) + ' 条')
+                  .fontSize(12).fontColor(this.tc('#999999'))
               }
             }
             .width('100%')
@@ -4799,7 +6239,7 @@ struct Index {
             if (this.myPostsLoading && this.myPosts.length === 0) {
               Row() {
                 LoadingProgress().width(20).height(20)
-                Text('正在加载全部动态…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+                Text('正在加载动态…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
               }
               .width('100%')
               .padding(8)
@@ -4830,6 +6270,24 @@ struct Index {
         }, (item: PostUi) => 'me_' + item.id + '_' + item.liked + '_' + item.likeCount + '_' + item.commentCount)
       }
 
+      if (this.myPosts.length > 0) {
+        ListItem() {
+          Row() {
+            if (this.myPostsLoadingMore) {
+              LoadingProgress().width(18).height(18)
+              Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+            } else if (this.myPostsHasMore) {
+              Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+            } else {
+              Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
+            }
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding({ top: 4, bottom: 16 })
+        }
+      }
+
       ListItem() {
         Text('此客户端为第三方学习项目，与即刻官方无关；接口来自网页版逆向，可能随官方更新失效。')
           .fontSize(11).fontColor(this.tc('#AAAAAA')).margin({ top: 6, bottom: 24 })
@@ -4840,8 +6298,14 @@ struct Index {
     .height('100%')
     .contentEndOffset(104)
     .edgeEffect(EdgeEffect.Spring)
+    .onReachEnd(() => {
+      if (this.myPosts.length > 0 && this.myPostsHasMore && !this.myPostsLoadingMore) {
+        this.loadMoreMyPosts();
+      }
+    })
     .transition(this.tabTransition())
   }
+
   private areaNumber(value: Length): number {
     if (typeof value === 'number') {
       return value as number;
@@ -4868,11 +6332,18 @@ struct Index {
   }
 
   // 点击缩略图时直接从点击事件里取缩略图在页面中的位置（滚动后也是最新位置）
-  private openFromThumb(src: ResourceStr, key: string, event: ClickEvent): void {
+  private openFromThumb(src: ResourceStr, key: string, event: ClickEvent, urls: string[] = [], index: number = 0,
+    group: string = ''): void {
     const target: EventTarget = event.target;
     if (target !== undefined && target.area !== undefined) {
       this.saveThumbRect(key, target.area);
     }
+    const one: string = typeof src === 'string' ? src : '';
+    this.previewUrls = urls.length > 0 ? urls : [one];
+    this.previewIndex = index;
+    this.previewGroup = group !== '' ? group : key;
+    this.previewSwipeX = 0;
+    this.previewSwipeY = 0;
     this.openPreview(src, key);
   }
 
@@ -4923,6 +6394,84 @@ struct Index {
     }, 30);
   }
 
+  private resetPreviewSwipe(): void {
+    this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
+      this.previewSwipeX = 0;
+      this.previewSwipeY = 0;
+    });
+  }
+
+  private previewGo(index: number): void {
+    if (index < 0 || index >= this.previewUrls.length || index === this.previewIndex) {
+      this.resetPreviewSwipe();
+      return;
+    }
+    this.previewSwipeX = 0;
+    this.previewSwipeY = 0;
+    this.previewIndex = index;
+    this.previewSrc = this.previewUrls[index];
+    this.previewKey = 'p_' + this.previewGroup + '_' + index;
+    this.previewScale = 1;
+    this.previewTx = 0;
+    this.previewTy = 0;
+  }
+
+  private togglePreviewZoom(): void {
+    if (this.previewScale > 1.01) {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
+        this.previewScale = 1;
+        this.previewTx = 0;
+        this.previewTy = 0;
+      });
+    } else {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
+        this.previewScale = 2.2;
+      });
+    }
+  }
+
+  private async savePreviewImage(): Promise<void> {
+    const idx: number = this.previewIndex;
+    let url: string = '';
+    if (idx >= 0 && idx < this.previewUrls.length && typeof this.previewUrls[idx] === 'string') {
+      url = this.previewUrls[idx];
+    } else if (typeof this.previewSrc === 'string') {
+      url = this.previewSrc;
+    }
+    if (url === '' || url.indexOf('http') !== 0) {
+      this.toast('仅支持保存网络图片');
+      return;
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const req: http.HttpRequest = http.createHttp();
+      const resp: http.HttpResponse = await req.request(url, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 15000,
+        readTimeout: 15000
+      });
+      req.destroy();
+      if (resp.responseCode !== 200 || resp.result === undefined) {
+        this.toast('保存失败，请稍后重试');
+        return;
+      }
+      try {
+        const at: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+        await at.requestPermissionsFromUser(ctx, ['ohos.permission.WRITE_IMAGEVIDEO']);
+      } catch (permErr) {
+      }
+      const helper: photoAccessHelper.PhotoAccessHelper = photoAccessHelper.getPhotoAccessHelper(ctx);
+      const asset = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, 'jpg');
+      const file = await fs.open(asset, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+      await fs.write(file.fd, resp.result as ArrayBuffer);
+      await fs.close(file);
+      this.toast('已保存到相册');
+    } catch (err) {
+      this.toast('保存失败，请检查相册权限');
+    }
+  }
+
   private closePreview(): void {
     if (!this.previewOpen || this.previewClosing) {
       return;
@@ -4942,6 +6491,8 @@ struct Index {
         this.viewerY = 0;
         this.previewTx = 0;
         this.previewTy = 0;
+        this.previewSwipeX = 0;
+        this.previewSwipeY = 0;
         this.backdropAlpha = 0;
         this.updateSystemBars();
       }
@@ -4972,7 +6523,8 @@ struct Index {
         .objectFit(ImageFit.Contain)
         .position({ x: this.viewerX, y: this.viewerY })
         .scale({ x: this.previewScale, y: this.previewScale })
-        .translate({ x: this.previewTx, y: this.previewTy })
+        .translate({ x: this.previewTx + this.previewSwipeX, y: this.previewTy + this.previewSwipeY })
+        .opacity(this.previewSwipeY > 0 ? Math.max(0.35, 1 - this.previewSwipeY / 500) : 1)
         .gesture(
           GestureGroup(GestureMode.Parallel,
             PinchGesture({ fingers: 2 })
@@ -4996,17 +6548,64 @@ struct Index {
               })
               .onActionUpdate((event: GestureEvent) => {
                 if (this.previewScale > 1.001) {
+                  // 放大后拖动查看细节
                   this.previewTx = this.previewTxStart + event.offsetX;
                   this.previewTy = this.previewTyStart + event.offsetY;
+                } else {
+                  // 原始比例：横向拖拽切换图片，向下拖拽关闭
+                  this.previewSwipeX = event.offsetX;
+                  this.previewSwipeY = event.offsetY > 0 ? event.offsetY : event.offsetY * 0.25;
                 }
               })
+              .onActionEnd((event: GestureEvent) => {
+                if (this.previewScale > 1.001) {
+                  return;
+                }
+                const ox: number = event.offsetX;
+                const oy: number = event.offsetY;
+                if (oy > 110 && Math.abs(oy) > Math.abs(ox)) {
+                  this.closePreview();
+                } else if (ox < -70 && this.previewIndex < this.previewUrls.length - 1) {
+                  this.previewGo(this.previewIndex + 1);
+                } else if (ox > 70 && this.previewIndex > 0) {
+                  this.previewGo(this.previewIndex - 1);
+                } else {
+                  this.resetPreviewSwipe();
+                }
+              })
+              .onActionCancel(() => {
+                this.resetPreviewSwipe();
+              }),
+            LongPressGesture({ fingers: 1, duration: 500 })
+              .onAction(() => {
+                this.savePreviewImage();
+              }),
+            GestureGroup(GestureMode.Exclusive,
+              TapGesture({ count: 2 })
+                .onAction(() => {
+                  this.togglePreviewZoom();
+                }),
+              TapGesture({ count: 1 })
+                .onAction(() => {
+                  if (this.previewScale <= 1.01) {
+                    this.closePreview();
+                  }
+                })
+            )
           )
         )
-        .onClick(() => {
-          if (this.previewScale <= 1.01) {
-            this.closePreview();
-          }
-        })
+      // 图片序号：如 2 / 9
+      if (this.previewUrls.length > 1) {
+        Text(String(this.previewIndex + 1) + ' / ' + String(this.previewUrls.length))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .backgroundColor('#59000000')
+          .borderRadius(14)
+          .position({ left: 18, top: 50 })
+          .opacity(this.backdropAlpha)
+      }
       // 关闭按钮
       Text('✕')
         .fontSize(16)
@@ -5022,7 +6621,9 @@ struct Index {
           this.closePreview();
         })
       // 操作提示
-      Text(this.previewScale > 1.01 ? Math.round(this.previewScale * 100) + '% · 拖动查看 · 点 ✕ 关闭' : '双指缩放 · 点图片或空白处关闭')
+      Text(this.previewScale > 1.01
+        ? Math.round(this.previewScale * 100) + '% · 拖动查看 · 双击还原'
+        : (this.previewUrls.length > 1 ? '左右滑动切换 · 双击放大 · 下滑关闭 · 长按保存' : '双击放大 · 下滑关闭 · 长按保存'))
         .fontSize(12)
         .fontColor('#D9FFFFFF')
         .width('100%')

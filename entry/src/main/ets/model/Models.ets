@@ -34,6 +34,7 @@ export interface UserFields {
   followerCount?: number;
   followersCount?: number;
   postCount?: number;
+  following?: boolean;
   statsCount?: ApiUserStats;
 }
 
@@ -162,6 +163,7 @@ export interface PostUi {
   liked: boolean;
   pinned: boolean;
   imageUrls: string[];
+  imageAspects: number[];
   linkTitle: string;
   linkUrl: string;
   targetAuthorName: string;
@@ -178,6 +180,7 @@ export interface UserUi {
   followerCount: number;
   postCount: number;
   verified: boolean;
+  following: boolean;
   avatarUrl: string;
 }
 
@@ -209,6 +212,7 @@ export interface NoticeUi {
   timeText: string;
   isLike: boolean;
   isMention: boolean;
+  kind: string;
   targetId: string;
   targetText: string;
   targetImageUrl: string;
@@ -262,6 +266,11 @@ export interface StoryGroupUi {
   latestTimeText: string;
   stories: StoryUi[];
   unread: boolean;
+}
+
+export interface UserListPage {
+  users: UserUi[];
+  loadMoreKey: Object | null;
 }
 
 export interface FeedPage {

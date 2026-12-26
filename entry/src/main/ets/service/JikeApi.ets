@@ -20,6 +20,7 @@ import {
   StoryGroupUi,
   StoryUi,
   TopicUi,
+  UserListPage,
   UserUi
 } from '../model/Models';
 import {
@@ -506,6 +507,74 @@ export class JikeApi {
     return toUserUi(user);
   }
 
+  /* -------------------------- 用户关系 -------------------------- */
+
+  async getUserFollowingList(username: string, limit: number = 20, loadMoreKey: Object | null = null): Promise<UserListPage> {
+    return this.getUserRelationList('/1.0/userRelation/getFollowingList', username, limit, loadMoreKey);
+  }
+
+  async getUserFollowerList(username: string, limit: number = 20, loadMoreKey: Object | null = null): Promise<UserListPage> {
+    return this.getUserRelationList('/1.0/userRelation/getFollowerList', username, limit, loadMoreKey);
+  }
+
+  private async getUserRelationList(path: string, username: string, limit: number,
+    loadMoreKey: Object | null): Promise<UserListPage> {
+    const body: Record<string, Object> = { 'username': username, 'limit': limit };
+    if (loadMoreKey !== null) {
+      body['loadMoreKey'] = loadMoreKey;
+    }
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, path, body);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const users: UserUi[] = [];
+    for (const item of rawItems) {
+      const user: UserUi = toUserUi(item as ApiUser);
+      if (user.id !== '' || user.username !== '') {
+        users.push(user);
+      }
+    }
+    return { users: users, loadMoreKey: this.extractLoadMoreKey(root) };
+  }
+
+  async followUser(username: string): Promise<void> {
+    const body: Record<string, Object> = {
+      'sourcePageName': 11,
+      'currentPageName': 11,
+      'username': username
+    };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/userRelation/follow', body);
+    this.ensureOk(response);
+  }
+
+  async unfollowUser(username: string, ref: string = 'PROFILE_OTHER'): Promise<void> {
+    const body: Record<string, Object> = {
+      'currentPageName': 49,
+      'username': username,
+      'ref': ref,
+      'sourcePageName': 49
+    };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/userRelation/unfollow', body);
+    this.ensureOk(response);
+  }
+
+  // 圈子搜索：POST /1.0/users/topics/search
+  async searchTopics(keyword: string): Promise<TopicUi[]> {
+    const body: Record<string, Object> = { 'type': 'ALL', 'keywords': keyword, 'limit': 20 };
+    const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/users/topics/search', body);
+    this.ensureOk(response);
+    const root: Object = this.parseObject(response.text);
+    const rawItems: Object[] = this.extractObjectList(root);
+    const topics: TopicUi[] = [];
+    for (const item of rawItems) {
+      const topic: TopicUi = toTopicUi(item as ApiTopic);
+      if (topic.id !== '') {
+        topics.push(topic);
+      }
+    }
+    return topics;
+  }
+
   /* -------------------------- 动态流 -------------------------- */
 
   async getFollowingFeed(limit: number = 20, loadMoreKey: Object | null = null): Promise<FeedPage> {
@@ -616,11 +685,10 @@ export class JikeApi {
     this.ensureOk(response);
   }
 
-  async createPost(content: string, topicId: string): Promise<void> {
-    const emptyKeys: string[] = [];
+  async createPost(content: string, topicId: string, pictureKeys: string[] = []): Promise<void> {
     const body: Record<string, Object> = {
       'content': content,
-      'pictureKeys': emptyKeys,
+      'pictureKeys': pictureKeys,
       'syncToPersonalUpdate': true
     };
     if (topicId !== '') {
@@ -642,7 +710,7 @@ export class JikeApi {
     this.ensureOk(response);
   }
 
-  async addComment(postId: string, content: string): Promise<void> {
+  async addComment(postId: string, content: string, replyToCommentId: string = ''): Promise<void> {
     const emptyKeys: string[] = [];
     const body: Record<string, Object> = {
       'targetType': 'ORIGINAL_POST',
@@ -652,6 +720,9 @@ export class JikeApi {
       'pictureKeys': emptyKeys,
       'force': false
     };
+    if (replyToCommentId !== '') {
+      body['replyToCommentId'] = replyToCommentId;
+    }
     const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/comments/add', body);
     this.ensureOk(response);
   }
@@ -900,8 +971,8 @@ export class JikeApi {
     return bytes;
   }
 
-  // 发布状态：取七牛上传凭证，读取所选图片字节，按七牛标准 multipart 表单上传并取回文件 key
-  async uploadStoryImage(uri: string): Promise<string> {
+  // 通用图片上传：取七牛上传凭证，读取所选图片字节，按七牛标准 multipart 表单上传并取回文件 key
+  async uploadImage(uri: string): Promise<string> {
     if (uri === '') {
       throw new Error('未选择图片');
     }
@@ -996,5 +1067,9 @@ export class JikeApi {
     } finally {
       requestHandle.destroy();
     }
+  }
+
+  async uploadStoryImage(uri: string): Promise<string> {
+    return this.uploadImage(uri);
   }
 }

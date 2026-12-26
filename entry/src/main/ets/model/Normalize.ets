@@ -57,6 +57,7 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
       followerCount: 0,
       postCount: 0,
       verified: false,
+      following: false,
       avatarUrl: ''
     };
   }
@@ -92,6 +93,7 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
     followerCount: follower,
     postCount: posts,
     verified: user.verified === true || user.isVerified === true,
+    following: user.following === true,
     avatarUrl: avatarUrl
   };
 }
@@ -154,11 +156,17 @@ export function toPostUi(post: ApiPost): PostUi {
   }
 
   const imageUrls: string[] = [];
+  const imageAspects: number[] = [];
   if (post.pictures !== undefined && post.pictures !== null) {
     for (const pic of post.pictures) {
       const url: string = pickImageUrl(pic);
       if (url !== '') {
         imageUrls.push(url);
+        let aspect: number = 0;
+        if (pic.width !== undefined && pic.height !== undefined && pic.width > 0 && pic.height > 0) {
+          aspect = pic.width / pic.height;
+        }
+        imageAspects.push(aspect);
       }
     }
   }
@@ -211,6 +219,7 @@ export function toPostUi(post: ApiPost): PostUi {
     liked: post.liked === true,
     pinned: pinned,
     imageUrls: imageUrls,
+    imageAspects: imageAspects,
     linkTitle: linkTitle,
     linkUrl: linkUrl,
     targetAuthorName: targetAuthorName,
@@ -332,6 +341,21 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
   }
 
   const likeNotice: boolean = rawType.indexOf('LIKE') >= 0 || actionType.indexOf('LIKE') >= 0 || actionText.indexOf('赞') >= 0;
+  const followNotice: boolean = rawType.indexOf('FOLLOW') >= 0 || actionType.indexOf('FOLLOW') >= 0 || actionText.indexOf('关注') >= 0;
+  const commentNotice: boolean = rawType.indexOf('COMMENT') >= 0 || rawType.indexOf('REPLY') >= 0 ||
+    rawType.indexOf('REPOST') >= 0 || actionType.indexOf('COMMENT') >= 0 || actionType.indexOf('REPLY') >= 0 ||
+    actionText.indexOf('评论') >= 0 || actionText.indexOf('回复') >= 0 || actionText.indexOf('转发') >= 0;
+  const mentionNoticeOnly: boolean = rawType.indexOf('MENTION') >= 0 || actionType.indexOf('MENTION') >= 0 || actionText.indexOf('提到') >= 0;
+  let kind: string = 'other';
+  if (followNotice) {
+    kind = 'follow';
+  } else if (likeNotice) {
+    kind = 'like';
+  } else if (commentNotice) {
+    kind = 'comment';
+  } else if (mentionNoticeOnly) {
+    kind = 'mention';
+  }
   const mentionNotice: boolean = !likeNotice && (
     rawType.indexOf('MENTION') >= 0 || rawType.indexOf('COMMENT') >= 0 || rawType.indexOf('REPLY') >= 0 ||
     actionType.indexOf('MENTION') >= 0 || actionType.indexOf('COMMENT') >= 0 || actionType.indexOf('REPLY') >= 0 ||
@@ -350,6 +374,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
     timeText: noticeTime,
     isLike: likeNotice,
     isMention: mentionNotice,
+    kind: kind,
     targetId: targetId,
     targetText: targetText,
     targetImageUrl: targetImageUrl
