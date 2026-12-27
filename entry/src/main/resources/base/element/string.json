@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "jikémon：即刻（Jike）非官方 HarmonyOS 第三方客户端"
+      "value": "汐页：非官方 HarmonyOS 第三方客户端，仅供学习研究"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "jikémon（非官方）"
+      "value": "汐页（非官方）"
     },
     {
       "name": "EntryAbility_label",
-      "value": "jikémon"
+      "value": "汐页"
     }
   ]
 }

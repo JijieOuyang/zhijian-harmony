@@ -1,9 +1,9 @@
 {
   "app": {
-    "bundleName": "com.example.jikeharmony",
-    "vendor": "example",
-    "versionCode": 1000001,
-    "versionName": "1.1.1",
+    "bundleName": "com.jiaxuanrushi.xiye",
+    "vendor": "jiaxuanrushi",
+    "versionCode": 1002000,
+    "versionName": "1.2.0",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

@@ -1,14 +1,19 @@
-# jikémon（JikeHarmony）
+# 汐页（Xiye）
 
-即刻（Jike）的 **非官方 HarmonyOS NEXT 第三方客户端**，纯 ArkTS / ArkUI 编写。
+原项目名 jikémon / JikeHarmony，现以「汐页」作为独立应用名称；**非官方 HarmonyOS NEXT 第三方客户端**，纯 ArkTS / ArkUI 编写。
 
 > 版本更新日志：[CHANGELOG.md](CHANGELOG.md) · [GitHub Releases](https://github.com/jiaxuanrushi/jikemon/releases)
 
 > ⚠️ 本项目是个人学习研究项目，与即刻官方（上海若友网络科技有限公司）无任何关系。
 > 接口来自网页版的公开逆向成果（`api.ruguoapp.com`），随时可能随官方改动失效；
-> 请勿将本应用公开分发、上架应用商店或用于商业用途，由此产生的账号、法律风险由使用者自行承担。
+> 公开分发或上架应用商店前，请自行确认第三方平台授权、商标、备案与内容合规要求；由此产生的账号、法律风险由使用者自行承担。
 
 ---
+
+## 更新日志 · v1.2.0
+
+- **品牌焕新**：应用名称由「jikémon」更名为「汐页」，应用图标替换为白底青绿潮汐双弧线与珊瑚橙圆点，启动页背景改为纯白；登录页、关于页、预览页与系统应用描述同步更新。
+- **包名与版本**：`bundleName` 改为 `com.jiaxuanrushi.xiye`，`versionName` / `versionCode` 升级为 `1.2.0` / `1002000`，`vendor` 改为 `jiaxuanrushi`；`oh-package.json5` 描述与 `run-emulator.ps1` 同步更新，模拟器脚本改用 `hdc install -r`。本版本已包含 v1.1.1 的详情串图、返回和账号缓存隔离修复。
 
 ## 更新日志 · v1.1.1
 
@@ -142,8 +147,8 @@ x-jike-access-token: <登录后拿到的 access token>
 ```
 JikeHarmony/
 ├── AppScope/
-│   ├── app.json5                    # 包名 com.example.jikeharmony（可自行修改）
-│   └── resources/base/              # 应用名称、图标
+│   ├── app.json5                    # 包名 com.jiaxuanrushi.xiye（可自行修改）
+│   └── resources/base/              # 应用名称「汐页」、图标
 ├── build-profile.json5              # API 26（compatibleSdkVersion/targetSdkVersion = "26.0.0"），Stage 模型
 ├── hvigorfile.ts / hvigor/          # hvigor 构建配置
 ├── oh-package.json5
@@ -295,8 +300,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 
 ### 常见问题
 
-- **应用名 / 包名**：默认是「jikémon」/ `com.example.jikeharmony`。要做正式调试，建议在
-  `AppScope/app.json5` 里改成自己的包名（不要使用即刻官方的包名 `com.ruguoapp.jike`，更不要使用官方图标/商标）。
+- **应用名 / 包名**：当前为「汐页」/ `com.jiaxuanrushi.xiye`。对外发布前请确认包名、签名、软件著作权与应用市场信息一致；不要使用即刻官方的名称、图标或包名 `com.ruguoapp.jike`。
 - **二维码扫了没反应**：确认二维码是 2 分钟内生成的；过期后点「重新生成二维码」。
 - **登录后接口 401**：点「我」→ 右上角「设置」→「退出登录」重新扫码；如果 refresh token 已失效，只能重新登录。
 - **头像和配图哪来的**：`entry/src/main/resources/base/media/` 里有 8 张 AI 生成的演示素材（`avatar_design`、`avatar_xiaobei`、`avatar_me`、`post_reading`、`post_sunset`、`design_ui_1`、`design_ui_2`、`design_detail`），供 `Preview.ets` 的演示卡片使用；正式入口 `Index.ets` 的动态卡片 / 详情 / 搜索用户 / 我的资料优先显示接口返回的 `avatarUrl`，没有头像时回退为首字母圆底。
@@ -309,8 +313,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 2. **媒体和草稿**　普通动态和状态支持选图。评论、转发配文仍限文字。草稿不会保存待发图片，重新打开发布页后需要重新选图。
 3. **数据范围**　支持通过发现页搜索及访问用户主页。用户分类仅筛选综合接口本次返回的数据。访客接口提供今日计数和最近一位访客，本机记录不能反映完整访问历史或实际来访时间。
 4. **接口稳定性**：即刻没有官方开放平台，所有接口均为逆向，字段或路径可能改动；已有接口 404 的先例。
-5. **合规风险**：非官方客户端可能违反即刻用户协议；请只用自己账号、自用、学习研究，不要公开分发、
-   不要上架应用市场，也不要用「即刻」作为应用名或图标对外宣传。
+5. **合规风险**：非官方客户端可能违反即刻用户协议；对外分发或上架前，请确认平台授权、商标、备案与内容合规要求，不要使用「即刻」官方名称或图标对外宣传。
 
 ## 七、参考资料
 

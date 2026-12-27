@@ -2,6 +2,22 @@
 
 本项目遵循按版本记录的更新日志；更早的功能细节可同时参考 [README.md](README.md) 的对应版本说明。
 
+## v1.2.0 — 2026-12-27
+
+在 v1.1.1 基础上完成品牌重塑；页面交互、账号隔离与接口修复全部保留。
+
+### 变更
+- **应用名称**：`jikémon` → `汐页`；同步更新 `AppScope` 应用名、入口模块名称、登录页标题、设置页关于版本与预览页说明。
+- **应用图标**：更换为白底、青绿色双弧线潮汐与珊瑚橙圆点的新图标；同时替换 `AppScope/resources/base/media/app_icon.png` 与 `entry/src/main/resources/base/media/icon.png`，启动页背景由浅黄改为纯白。
+- **包名与版本**：`bundleName` 由 `com.example.jikeharmony` 改为 `com.jiaxuanrushi.xiye`；`versionName` 升级为 `1.2.0`，`versionCode` 升级为 `1002000`，`vendor` 改为 `jiaxuanrushi`；`entry/oh-package.json5` 版本与描述同步更新。
+- **运行脚本**：`run-emulator.ps1` 启动提示改为「汐页」，启动包名更新，并将安装命令改为 `hdc install -r`。
+
+### 验证
+- hvigor 构建成功（`assembleHap`，无签名调试包）。
+- 已安装到 HarmonyOS API 26 模拟器：桌面显示新图标与应用名「汐页」，启动页为新图标 + 纯白背景，登录页标题为「汐页」，系统包信息版本为 `1.2.0`（`1002000`）。
+
+### 注意
+- 更换 `bundleName` 后相当于新应用，旧 `com.example.jikeharmony` 的登录态与本地偏好不会自动迁移；模拟器暂保留旧应用，待新包扫码登录后再卸载。
 ## v1.1.1 — 2026-12-27
 
 ### 动态详情与看图

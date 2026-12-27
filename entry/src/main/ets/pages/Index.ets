@@ -3729,7 +3729,7 @@ struct Index {
   LoginView() {
     Scroll() {
       Column() {
-        Text('jikémon').fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ top: 64 })
+        Text('汐页').fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ top: 64 })
         Text('非官方 HarmonyOS 第三方客户端 · 仅供学习研究')
           .fontSize(13).fontColor(this.tc('#888888')).margin({ top: 8 })
 

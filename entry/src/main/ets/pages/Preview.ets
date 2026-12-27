@@ -1270,7 +1270,7 @@ struct PreviewPage {
             Text('默认：跟随系统 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('jikémon v0.1.0 · 非官方 HarmonyOS 第三方客户端，仅供学习研究。此页为界面预览，设置不会保存。')
+            Text('汐页 v1.2.0 · 非官方 HarmonyOS 第三方客户端，仅供学习研究。此页为界面预览，设置不会保存。')
               .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
           }
           .width('100%').padding(14).margin({ top: 10 })

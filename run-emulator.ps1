@@ -20,9 +20,9 @@ if (-not $target) { throw '未检测到模拟器/设备，请先在 DevEco Studi
 Write-Host "[2/3] 正在安装到 $target ..."
 
 $hap = Join-Path $PSScriptRoot 'entry\build\default\outputs\default\entry-default-unsigned.hap'
-& $hdc -t $target install $hap
+& $hdc -t $target install -r $hap
 if ($LASTEXITCODE -ne 0) { throw '安装失败' }
 
-Write-Host '[3/3] 正在启动 jikémon ...'
-& $hdc -t $target shell aa start -a EntryAbility -b com.example.jikeharmony
+Write-Host '[3/3] 正在启动 汐页 ...'
+& $hdc -t $target shell aa start -a EntryAbility -b com.jiaxuanrushi.xiye
 Write-Host '完成，请查看模拟器窗口（首次启动约需几秒到十几秒）。'
