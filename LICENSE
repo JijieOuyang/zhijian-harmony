@@ -23,6 +23,6 @@ SOFTWARE.
 ---
 
 Third-party notice:
-entry/src/main/resources/rawfile/qr.html embeds "qrcode-generator" v1.4.4
+Earlier releases (through v1.3.0) included entry/src/main/resources/rawfile/qr.html with "qrcode-generator" v1.4.4
 by Kazuhiko Arase, licensed under the MIT License
 (https://www.npmjs.com/package/qrcode-generator).

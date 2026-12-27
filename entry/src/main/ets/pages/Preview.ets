@@ -99,7 +99,7 @@ struct PreviewPage {
 
   private tc(light: string): string {
     if (!this.darkNow()) {
-      return light === '#111111' ? '#172D28' : light;
+      return light === '#111111' && !this.isYellow() ? '#172D28' : light;
     }
     if (light === '#111111') { return '#FFFFFF'; }
     if (light === '#333333') { return '#F2F2F7'; }
@@ -118,21 +118,30 @@ struct PreviewPage {
     return this.darkNow() ? dark : light;
   }
 
+  private isYellow(): boolean {
+    return this.accentStyle === 'yellow';
+  }
+
+  private pageBg(): string {
+    return this.isYellow() ? this.pc('#FFFFFF', '#000000') : this.pc('#F7F8F4', '#101B18');
+  }
+
   private accentBg(): string {
     const palette = paletteFor(this.accentStyle);
     return this.darkNow() ? palette.dark : palette.light;
   }
 
   private onAccent(): string {
+    if (this.isYellow()) { return this.pc('#111111', '#FFFFFF'); }
     return this.darkNow() ? '#142320' : '#FFFFFF';
   }
 
   private accentInk(): string {
-    return this.accentBg();
+    return this.isYellow() ? this.pc('#8A6D00', '#E5C543') : this.accentBg();
   }
 
   private accentShadow(): string {
-    return '#35' + this.accentBg().slice(1);
+    return this.isYellow() ? '#40FFD60A' : '#35' + this.accentBg().slice(1);
   }
   private cardBg(): string {
     const d: boolean = this.darkNow();
@@ -180,6 +189,7 @@ struct PreviewPage {
   }
 
   private applyAccent(style: string): void {
+    if (this.accentStyle === style) { return; }
     this.accentStyle = style;
   }
 
@@ -203,7 +213,7 @@ struct PreviewPage {
     }
     return TransitionEffect.OPACITY
       .combine(TransitionEffect.scale({ x: from, y: from }))
-      .animation({ duration: 380, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
   }
 
   private slideXTransition(): TransitionEffect {
@@ -212,7 +222,7 @@ struct PreviewPage {
     }
     return TransitionEffect.translate({ x: '100%' })
       .combine(TransitionEffect.OPACITY)
-      .animation({ duration: 380, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
   }
 
   private slideYTransition(): TransitionEffect {
@@ -221,7 +231,7 @@ struct PreviewPage {
     }
     return TransitionEffect.translate({ y: '100%' })
       .combine(TransitionEffect.OPACITY)
-      .animation({ duration: 380, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
   }
 
   private tabTransition(): TransitionEffect {
@@ -229,9 +239,9 @@ struct PreviewPage {
       return TransitionEffect.IDENTITY;
     }
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 18 })),
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 })),
       TransitionEffect.OPACITY
-    ).animation({ duration: 320, curve: Curve.FastOutSlowIn });
+    ).animation({ duration: 180, curve: Curve.FastOutSlowIn });
   }
 
   private initGlass(): void {
@@ -276,7 +286,7 @@ struct PreviewPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.pageWidth = this.areaNumber(newValue.width);
       this.pageHeight = this.areaNumber(newValue.height);
@@ -370,11 +380,11 @@ struct PreviewPage {
       Divider()
         .width(16)
         .strokeWidth(2.5)
-        .color(this.accentBg())
+        .color(this.isYellow() ? '#FFD60A' : this.accentBg())
         .margin({ top: 3 })
         .opacity(this.demoTab === index ? 1 : 0)
         .scale({ x: this.demoTab === index ? 1 : 0.3, y: 1 })
-        .animation({ duration: this.animEnabled ? 240 : 0, curve: Curve.FastOutSlowIn })
+        .animation({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn })
     }
     .layoutWeight(1)
     .height('100%')
@@ -390,13 +400,13 @@ struct PreviewPage {
     Stack() {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(24)
-        .fontColor([this.onAccent()])
+        .fontColor([this.isYellow() ? '#111111' : this.onAccent()])
         .fontWeight(FontWeight.Bold)
     }
     .width(46)
     .height(46)
     .borderRadius(23)
-    .backgroundColor(this.accentBg())
+    .backgroundColor(this.isYellow() ? '#FFD60A' : this.accentBg())
     .shadow({ radius: 10, color: this.accentShadow(), offsetY: 3 })
     .onClick(() => {
       this.composeText = '';
@@ -1270,7 +1280,7 @@ struct PreviewPage {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.animEnabled })
-              .selectedColor(this.accentBg())
+              .selectedColor(this.isYellow() ? '#FFD60A' : this.accentBg())
               .onChange((isOn: boolean) => {
                 this.animEnabled = isOn;
               })
@@ -1296,7 +1306,7 @@ struct PreviewPage {
             Text('默认：跟随系统 · 森林绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('枝间 v1.3.0 · 本地界面预览，演示设置不会保存。')
+            Text('枝间 v1.3.1 · 本地界面预览，演示设置不会保存。')
               .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
           }
           .width('100%').padding(14).margin({ top: 10 })
@@ -1671,7 +1681,7 @@ struct PreviewPage {
       if (!this.previewOpen || this.previewClosing) {
         return;
       }
-      this.getUIContext().animateTo({ duration: 320, curve: Curve.FastOutSlowIn }, () => {
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 180 : 0, curve: Curve.FastOutSlowIn }, () => {
         this.backdropAlpha = 1;
         this.previewScale = 1;
         this.viewerX = 0;
@@ -1689,7 +1699,7 @@ struct PreviewPage {
     this.previewTx = 0;
     this.previewTy = 0;
     this.getUIContext().animateTo({
-      duration: 280,
+      duration: this.animEnabled ? 180 : 0,
       curve: Curve.FastOutSlowIn,
       onFinish: () => {
         this.previewOpen = false;

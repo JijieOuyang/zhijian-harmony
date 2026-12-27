@@ -460,7 +460,7 @@ export class JikeApi {
     }
     await this.saveTokens(access, refresh !== undefined ? refresh : '');
   }
-  async awaitLogin(uuid: string): Promise<LoginWaitResult> {
+  async awaitLogin(uuid: string, isCurrent: () => boolean): Promise<LoginWaitResult> {
     const path: string = '/sessions.wait_for_confirmation?uuid=' + encodeURIComponent(uuid);
     const response: RawResponse = await this.send(http.RequestMethod.GET, path, null, false, null);
     if (response.status === 200) {
@@ -480,6 +480,7 @@ export class JikeApi {
       if (access === undefined || access === '') {
         return { state: 'error', message: '确认成功但未取到访问令牌' };
       }
+      if (!isCurrent()) { return { state: 'expired', message: '本次扫码已取消' }; }
       await this.saveTokens(access, refresh !== undefined ? refresh : '');
       return { state: 'confirmed', message: '登录成功' };
     }

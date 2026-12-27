@@ -12,11 +12,11 @@
 | --- | --- |
 | 应用名称 | 枝间 |
 | 包名 | `com.jiaxuanrushi.zhijian` |
-| 版本 | `1.3.0` · `1003000` |
+| 版本 | `1.3.1` · `1003001` |
 | 平台 | HarmonyOS NEXT · API 26 |
-| 调试包 | `Zhijian-v1.3.0-api26-unsigned.hap` |
+| 调试包 | `Zhijian-v1.3.1-api26-unsigned.hap` |
 
-> **首次使用**　包名已更换，系统会把枝间作为独立应用安装。旧应用的登录状态、草稿与设置不会自动迁移。请在移除旧应用前自行保留需要的内容。
+> **升级说明**　v1.3.0 可直接覆盖安装，包名保持不变。更早的不同包名应用无法自动迁移登录状态和草稿，卸载前请先保留所需内容。
 >
 > **安装说明**　Release 提供经过 API 26 模拟器验证的未签名调试包。真机需要先签名。后续升级请沿用上述包名与相同签名身份。
 
@@ -26,12 +26,14 @@
 
 ---
 
-## 更新日志 · v1.3.0
+## 更新日志 · v1.3.1
 
-- 全新双鸟图标、登录页、启动页与关于页。主色为森林绿，通知使用珊瑚橙提示。
-- 在「我 → 设置 → 主题配色」选择森林绿、落日橙、雾霾蓝或黑白。主题支持浅色与深色模式。
-- 双鸟插画标记空列表与加载状态。关闭页面动画后，小鸟保持静止。
-- 改进登录方式切换的布局，保留多层返回、搜索分类、图片手势和按账号保存草稿等功能。
+- 「我 → 设置 → 主题配色」只保留森林绿和活力黄。默认使用森林绿，旧版其他配色自动回到森林绿。
+- 切回关注页继续阅读，再点一次「关注」回顶刷新。长列表按需创建卡片，翻页失败可在底部重试。
+- 扫码登录使用原生二维码。修复切换登录方式后旧码回显、短信倒计时重置和状态评论面板打开时自动翻页的问题。
+- 缩短页面、底栏、图片和详情过渡时间，动画开关同时控制看图回弹和加载插画。
+
+[完整版本记录](CHANGELOG.md) · 在项目根目录用 Node.js 24 执行 `node --test tests/regression.mjs` 可运行离线回归测试。
 
 ## 更新日志 · v1.1.1
 
@@ -92,7 +94,7 @@ eplyToCommentId）。
 | --- | --- | --- |
 | 登录 | 扫码登录（生成二维码、轮询确认）与手机号验证码登录（发送验证码 60s 倒计时、登录后保存 token）、401 自动刷新 | `POST /sessions.create`、`GET /sessions.wait_for_confirmation`、`POST /1.0/users/getSmsCode`、`POST /1.0/users/mixLoginWithPhone`、`POST /app_auth_tokens.refresh` |
 | 状态（Story） | 关注页顶部居中显示**关注人状态玻璃条**：圆形头像 + 下方 ID（「我的状态」入口带头像与主题色加号），关注的人按最近更新时间倒序排列；同一用户多条状态时在头像后方叠出两层彩色圆环呈现**堆叠状态**；点击头像时整块头部玻璃面板用官方 `geometryTransition` 原位放大为状态界面（模糊度沿用头部玻璃），返回时缩回原位；顶部保留全部好友头像可随时切换；同一用户多条按最新在前显示分段进度条，5 秒自动切换、点左右半屏切换，点 ✕ 或系统返回收回原位；自动调 `/1.0/stories/read` 标记已读；自己的「我的状态」打开系统图库选图，预览页可填 140 字文字，发布时取七牛上传凭证 → multipart 直传七牛 → 调 `stories/add` 发布 | `GET /1.0/stories/followingFeed`、`GET /1.0/stories/listUserStories?username=`、`POST /1.0/stories/read`、`POST /1.0/stories/add`、`GET https://upload.ruguoapp.com/token?bucket=jike&uploadType=PIC`、`POST https://upload.qiniup.com` |
-| 关注 | 关注动态流、上滑加载更多；**页面内刷新按钮已移除**，单击底栏「关注」返回顶部并刷新首页（刷新/加载更多失败保留已有内容并提示，分页按 id 去重） | `POST /1.0/personalUpdate/followingUpdates` |
+| 关注 | 关注动态流、上滑加载更多；**页面内刷新按钮已移除**，从其他页切回时保留阅读位置，再点「关注」回顶刷新（刷新/加载更多失败保留已有内容并提示，分页按 id 去重） | `POST /1.0/personalUpdate/followingUpdates` |
 | 详情 | 单条动态详情；顶部只保留独立圆形返回玻璃块（已移除「动态详情」标题板块）；以覆盖层打开并保活主界面，返回时回到来源 Tab 与原滚动位置；写评论输入框与发送按钮固定在最下方并适配键盘缩放（`KeyboardAvoidMode.RESIZE`），评论区紧跟动态卡片，Scroll 顶对齐避免短内容中部留白；转发图标可点开转发二级界面 | `GET /1.0/originalPosts/get?id=` |
 | 话题 | 动态卡片、详情页中的 `#话题` 以及「发现」页随机话题 chips 都可点击进入话题页；独立圆形返回按钮 + 话题名玻璃标题条 +「最新动态」；只看该话题最新的相关动态，上滑自动分页加载（按 `lastId` 续页、按 id 去重）；从关注/发现进入话题返回原列表，从话题点开动态返回话题，从动态点话题再返回详情 | `POST /1.0/topics/tabs/square/feed` |
 | 互动 | 点赞 / 取消点赞：卡片与详情页都用线条心形图标 + 数量，点后图标和数字变红；**乐观更新 + 单条互斥**，失败只回滚点赞字段并同步关注流/发现/话题/搜索/我的动态/详情；评论、转发也用线条图标 | `POST /1.0/originalPosts/like`、`/unlike` |
@@ -126,14 +128,14 @@ x-jike-access-token: <登录后拿到的 access token>
 ### 1. 扫码登录流程
 
 1. `POST https://api.ruguoapp.com/sessions.create`，body 为 `{}` → 返回 `{"uuid": "..."}`。
-2. 把下面这个字符串生成二维码（App 内用 `Web` 组件加载 `rawfile/qr.html`，内嵌 MIT 协议的 qrcode-generator 生成 SVG）：
+2. 用 ArkUI 原生 `QRCode` 组件将以下内容渲染为二维码。
 
    ```
    jike://page.jk/web?url=<encodeURIComponent("https://www.okjike.com/account/scan?uuid=" + uuid)>&displayHeader=false&displayFooter=false
    ```
 
 3. 用即刻 App 的「扫一扫」扫描二维码 → 手机上点确认。
-4. App 每 2 秒请求一次 `GET /sessions.wait_for_confirmation?uuid=<uuid>`：
+4. App 在上次请求结束 2 秒后再次请求 `GET /sessions.wait_for_confirmation?uuid=<uuid>`：
    - `400`：还没确认（继续等）
    - `200`：确认成功，从响应头或响应体里取 `x-jike-access-token`、`x-jike-refresh-token`
    - `404` / `410`：二维码过期，重新生成
@@ -180,16 +182,16 @@ zhijian-harmony/
         │   ├── model/Normalize.ets  # 原始数据 → UI 模型的归一化
         │   ├── service/JikeApi.ets  # HTTP 客户端：扫码登录、token 刷新、全部接口
         │   ├── util/TimeUtil.ets    # 相对时间显示
+        │   ├── pages/Brand.ets      # 主题配色与加载插画
         │   ├── pages/Index.ets      # 全部界面：登录/关注/发现/话题/通知/我/详情/发动态/设置/图片预览
         │   └── pages/Preview.ets    # 早期演示数据预览页（不联网，给 Previewer 用；最新功能以 Index.ets 为准）
         └── resources/
-            ├── base/profile/main_pages.json
-            └── rawfile/qr.html      # 内嵌 qrcode-generator（MIT）的二维码渲染页
+            └── base/profile/main_pages.json
 ```
 
 ## 五、编译、签名与预览
 
-> v1.3.0 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
+> v1.3.1 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
 
 ### 1. 编译
 
@@ -227,12 +229,13 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 3. 等编译完成后即可看到界面：关注流（两张示例动态卡片已换成 AI 生成的头像和配图；底栏中间主题色圆形「＋」按钮打开发动态（顶部品牌栏已去掉））→ 点卡片进入「详情」示例（可点赞）→ 点图片可全屏放大（双指缩放/拖动/点空白或 ✕ 关闭）→ 底部 Tab 切换「搜索」「通知」「我」（注意：Preview.ets 是早期演示页，底栏仍显示旧「搜索」，最新「发现 / 话题 / 通知分类」以正式入口 Index.ets 为准）；「我」页资料下方带两条「我的动态」演示卡片，右上角「设置」可体验深浅色模式、玻璃强度三档、切换动画开关与「退出登录」（退出登录已从「我」页移到设置页，预览页点击只弹演示提示）；「发动态」可打开模拟发布页（可输入文字、点发布，演示用不会真的发送）。
 4. 每个示例块都对应正式页面 `pages/Index.ets` 的样式，方便先看效果、再决定要不要签名跑真机。
 
-> 说明：正式入口 `pages/Index` 启动时会先进入登录页，其二维码是本地 `Web` 组件；Previewer 对 Web 组件支持有限，可能显示空白，所以看界面请用 `Preview.ets`（它同样带上了最新玻璃/悬浮栏效果）。
+> 正式入口 `pages/Index` 会读取现有登录状态。离线查看演示数据可使用 `Preview.ets`。
 
 ### 4. 视觉与交互
 
-- `pages/Brand.ets` 提供四组深浅色方案、配色切换组件和双鸟插画。正式页与演示页共用主题配置。
+- `pages/Brand.ets` 提供两组深浅色方案、配色切换组件和双鸟插画。正式页与演示页共用主题配置。
 - 森林绿使用 `#146B58` 作为主色，暖白色 `#F7F8F4` 作为背景，深色模式的强调色为薄荷绿 `#ADE4CB`。通知圆点和状态环使用珊瑚橙 `#FF805F`。
+- 活力黄沿用旧版配色，浅色使用亮黄 `#FFD60A` 配黑字，深色使用 `#48484A` 配白字。底部发布键始终为亮黄配黑色加号。
 - 关注页的好友状态栏随阅读滚动收起。底部导航保留半透明效果，发布按钮跟随主题切换，未读通知在铃铛旁显示圆点。
 - 正式页会在本机保存主题、明暗模式、玻璃强度和动效开关。演示页不保存设置。
 - 在模拟器上验证时，请分别检查桌面图标、扫码与手机号登录布局、搜索、主题切换、系统返回和多图预览。未签名调试包不包含任何测试账号。
@@ -259,7 +262,6 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 - jike-sdk（MIT/AGPL 开源项目，即刻第三方 SDK）：https://github.com/open-jike/jike-sdk
 - dsh-jike（Web API 逆向客户端，本项目登录流程与接口清单的主要参考）：https://www.npmjs.com/package/@zhengjunyao/dsh-jike
 - okjike-cli（命令行工具，App API 网关参数抓包说明）：https://github.com/1yx/okjike-cli
-- qrcode-generator（MIT，用于 `rawfile/qr.html`）：https://www.npmjs.com/package/qrcode-generator
 
 ## 八、免责声明
 

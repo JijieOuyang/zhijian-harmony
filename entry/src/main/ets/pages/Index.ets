@@ -4,7 +4,6 @@ import { preferences } from '@kit.ArkData';
 import { resourceManager } from '@kit.LocalizationKit';
 import { KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { webview } from '@kit.ArkWeb';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -118,8 +117,8 @@ function copyUserUi(u: UserUi): UserUi {
   };
 }
 
-// 「我的动态」懒加载数据源：用户可能有多条历史动态，全部加载但仅按可视区域创建卡片
-class MyPostsDataSource implements IDataSource {
+// 关注与个人动态共用懒加载数据源，只创建可见区域及相邻卡片。
+class PostDataSource implements IDataSource {
   private items: PostUi[] = [];
   private listeners: DataChangeListener[] = [];
 
@@ -195,8 +194,9 @@ struct Index {
   @State smsStatus: string = '';
   private smsTimer: number = -1;
   private loginTimer: number = -1;
-  private pollBusy: boolean = false;
-  private webController: webview.WebviewController = new webview.WebviewController();
+  private qrEpoch: number = 0;
+  private smsDeadline: number = 0;
+  private pageActive: boolean = true;
 
   // 沉浸光感/系统材质（API 26 起且设备支持时生效；否则回退为白底/深色底模糊玻璃）
   @State hasGlass: boolean = false;
@@ -242,6 +242,11 @@ struct Index {
 
   // 关注动态
   @State feed: PostUi[] = [];
+  private feedSource: PostDataSource = new PostDataSource();
+  private feedRevision: number = 0;
+  private feedOffset: number = 0;
+  private feedRestoreTimer: number = -1;
+  @State feedMoreFailed: boolean = false;
   @State feedLoading: boolean = false;
   @State feedError: string = '';
   @State feedHasMore: boolean = true;
@@ -261,6 +266,7 @@ struct Index {
   @State storyProgress: number = 0;
   @State storyImageAlpha: number = 1;
   private storyTimer: number = -1;
+  private storyStartTimer: number = -1;
   @State storySheetMode: string = '';
   @State storyComments: CommentUi[] = [];
   @State storyCommentsLoading: boolean = false;
@@ -317,7 +323,7 @@ struct Index {
   @State profilePostTotal: number = -1;
   private myPostsCursor: Object | null = null;
   private myPostsSeq: number = 0;
-  private myPostsSource: MyPostsDataSource = new MyPostsDataSource();
+  private myPostsSource: PostDataSource = new PostDataSource();
 
   // 主页访客（接口仅返回今日访客数与最近一位访客，本机按时间记录最近看到过的访客）
   @State visitorHistory: VisitorRecordUi[] = [];
@@ -473,7 +479,7 @@ struct Index {
         ctx.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
       }
       const chromeDark: boolean = dark || this.previewOpen || this.storyOpen;
-      const barColor = this.previewOpen || this.storyOpen ? '#000000' : this.pc('#F7F8F4', '#101B18');
+      const barColor = this.previewOpen || this.storyOpen ? '#000000' : this.pageBg();
       const props: window.SystemBarProperties = {
         statusBarColor: barColor,
         statusBarContentColor: chromeDark ? '#FFFFFF' : '#000000',
@@ -550,7 +556,7 @@ struct Index {
   // 文本/图标语义色：浅色值 → 深色模式对应值
   private tc(light: string): string {
     if (!this.darkNow()) {
-      return light === '#111111' ? '#172D28' : light;
+      return light === '#111111' && !this.isYellow() ? '#172D28' : light;
     }
     if (light === '#111111') { return '#FFFFFF'; }
     if (light === '#333333') { return '#F2F2F7'; }
@@ -571,21 +577,30 @@ struct Index {
     return this.darkNow() ? dark : light;
   }
 
+  private isYellow(): boolean {
+    return this.accentStyle === 'yellow';
+  }
+
+  private pageBg(): string {
+    return this.isYellow() ? this.pc('#FFFFFF', '#000000') : this.pc('#F7F8F4', '#101B18');
+  }
+
   private accentBg(): string {
     const palette = paletteFor(this.accentStyle);
     return this.darkNow() ? palette.dark : palette.light;
   }
 
   private onAccent(): string {
+    if (this.isYellow()) { return this.pc('#111111', '#FFFFFF'); }
     return this.darkNow() ? '#142320' : '#FFFFFF';
   }
 
   private accentInk(): string {
-    return this.accentBg();
+    return this.isYellow() ? this.pc('#8A6D00', '#E5C543') : this.accentBg();
   }
 
   private accentShadow(): string {
-    return '#35' + this.accentBg().slice(1);
+    return this.isYellow() ? '#40FFD60A' : '#35' + this.accentBg().slice(1);
   }
 
   private accentSoftBg(): string {
@@ -594,15 +609,15 @@ struct Index {
   }
 
   private accentCoral(): string {
-    return this.accentStyle === 'mono' ? this.accentInk() : '#FF805F';
+    return this.isYellow() ? '#FF9F0A' : '#FF805F';
   }
 
   private accentCoralInk(): string {
-    return this.accentStyle === 'mono' ? this.accentInk() : this.pc('#AC4425', '#FFB39B');
+    return this.isYellow() ? this.accentInk() : this.pc('#AC4425', '#FFB39B');
   }
 
   private accentCoralBg(): string {
-    return this.accentStyle === 'mono' ? this.accentSoftBg() : this.pc('#FFEAE1', '#482B22');
+    return this.isYellow() ? this.pc('#FFF6D6', '#3A3320') : this.pc('#FFEAE1', '#482B22');
   }
 
   private accentRingShadow(): string {
@@ -614,7 +629,7 @@ struct Index {
   }
   // 卡片外观：正文卡片保持纯色、轻微圆角，不再叠加毛玻璃/渐变/描边，把玻璃质感留给悬浮导航与弹窗
   private cardBg(): string {
-    return this.darkNow() ? '#172D28' : '#FFFFFF';
+    return this.darkNow() ? (this.isYellow() ? '#1C1C1E' : '#172D28') : '#FFFFFF';
   }
 
   private cardBlur(): BlurStyle {
@@ -647,6 +662,7 @@ struct Index {
     return d ? '#661C1C1E' : '#66F3F5F9';
   }
   private applyTheme(mode: string): void {
+    if (this.themeMode === mode) { return; }
     this.themeMode = mode;
     this.persistSetting('theme', mode);
     this.initGlass();
@@ -654,11 +670,14 @@ struct Index {
   }
 
   private applyAccent(style: string): void {
+    if (this.accentStyle === style) { return; }
     this.accentStyle = style;
     this.persistSetting('accent', style);
+    this.updateSystemBars();
   }
 
   private applyGlass(level: number): void {
+    if (this.glassLevel === level) { return; }
     this.glassLevel = level;
     this.persistSetting('glass', level);
     this.initGlass();
@@ -685,7 +704,7 @@ struct Index {
     }
     return TransitionEffect.OPACITY
       .combine(TransitionEffect.scale({ x: from, y: from }))
-      .animation({ duration: 380, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
   }
 
   private slideXTransition(): TransitionEffect {
@@ -694,7 +713,7 @@ struct Index {
     }
     return TransitionEffect.translate({ x: '100%' })
       .combine(TransitionEffect.OPACITY)
-      .animation({ duration: 380, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
   }
 
   private slideYTransition(): TransitionEffect {
@@ -703,7 +722,7 @@ struct Index {
     }
     return TransitionEffect.translate({ y: '100%' })
       .combine(TransitionEffect.OPACITY)
-      .animation({ duration: 380, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
   }
 
   private tabTransition(): TransitionEffect {
@@ -711,9 +730,9 @@ struct Index {
       return TransitionEffect.IDENTITY;
     }
     return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 18 })),
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 })),
       TransitionEffect.OPACITY
-    ).animation({ duration: 320, curve: Curve.FastOutSlowIn });
+    ).animation({ duration: 180, curve: Curve.FastOutSlowIn });
   }
 
   private bottomGlassEffect(): BackgroundEffectOptions {
@@ -776,7 +795,21 @@ struct Index {
     }
   }
 
+  onPageHide(): void {
+    this.pageActive = false;
+    this.stopStoryTimer();
+    this.stopSmsTimer();
+  }
+
+  onPageShow(): void {
+    this.pageActive = true;
+    this.syncSmsTimer();
+    if (this.storyOpen && this.storySheetMode === '') { this.restartStoryTimer(true); }
+  }
+
   aboutToDisappear(): void {
+    this.pageActive = false;
+    this.cancelFeedRestore();
     this.stopPolling();
     this.stopSmsTimer();
     this.stopStoryTimer();
@@ -792,14 +825,12 @@ struct Index {
         this.startHome();
 
       } else {
-        this.webController = new webview.WebviewController();
         this.screenStack = ['main'];
         this.screen = 'login';
 
       }
     } catch (err) {
       const e: Error = err as Error;
-      this.webController = new webview.WebviewController();
       this.screenStack = ['main'];
       this.screen = 'login';
       this.loginError = '初始化失败：' + (e.message !== undefined ? e.message : '未知错误');
@@ -807,8 +838,9 @@ struct Index {
   }
 
   private stopPolling(): void {
+    this.qrEpoch++;
     if (this.loginTimer !== -1) {
-      clearInterval(this.loginTimer);
+      clearTimeout(this.loginTimer);
       this.loginTimer = -1;
     }
   }
@@ -820,11 +852,26 @@ struct Index {
     }
   }
 
+  // 按到期时刻计算，切换登录方式或退到后台均不重置冷却时间。
+  private syncSmsTimer(): void {
+    this.stopSmsTimer();
+    const tick = (): void => {
+      this.smsCountdown = Math.max(0, Math.ceil((this.smsDeadline - Date.now()) / 1000));
+      if (this.smsCountdown === 0) { this.stopSmsTimer(); }
+    };
+    tick();
+    if (this.pageActive && this.loginMode === 'phone' && this.smsCountdown > 0) {
+      this.smsTimer = setInterval(tick, 1000);
+    }
+  }
+
   private switchLoginMode(mode: string): void {
-    if (this.loginMode === mode) {
+    if (this.loginMode === mode || this.smsLoginBusy) {
       return;
     }
+    this.blurInput();
     this.loginMode = mode;
+    this.syncSmsTimer();
     this.loginError = '';
     this.smsError = '';
     if (mode === 'phone') {
@@ -832,9 +879,6 @@ struct Index {
       this.loginBusy = false;
       this.loginStatus = '';
       this.qrPayload = '';
-    } else {
-      this.stopSmsTimer();
-      this.smsCountdown = 0;
     }
   }
 
@@ -848,7 +892,7 @@ struct Index {
       this.smsError = '请输入正确的 11 位手机号';
       return;
     }
-    if (this.smsSending || this.smsCountdown > 0) {
+    if (this.smsSending || this.smsLoginBusy || this.smsCountdown > 0) {
       return;
     }
     this.smsSending = true;
@@ -857,16 +901,8 @@ struct Index {
     try {
       await JikeApi.get().sendSmsCode('+86', phone);
       this.smsStatus = '验证码已发送，请注意查收短信';
-      this.smsCountdown = 60;
-      this.stopSmsTimer();
-      this.smsTimer = setInterval(() => {
-        if (this.smsCountdown <= 1) {
-          this.smsCountdown = 0;
-          this.stopSmsTimer();
-        } else {
-          this.smsCountdown = this.smsCountdown - 1;
-        }
-      }, 1000);
+      this.smsDeadline = Date.now() + 60000;
+      this.syncSmsTimer();
     } catch (err) {
       const e: Error = err as Error;
       this.smsError = '发送失败：' + (e.message !== undefined ? e.message : '未知错误');
@@ -881,11 +917,11 @@ struct Index {
       this.smsError = '请输入正确的 11 位手机号';
       return;
     }
-    if (code.length < 4) {
+    if (!/^\d{4,6}$/.test(code)) {
       this.smsError = '请输入收到的短信验证码';
       return;
     }
-    if (this.smsLoginBusy) {
+    if (this.smsLoginBusy || this.smsSending) {
       return;
     }
     this.smsLoginBusy = true;
@@ -893,6 +929,7 @@ struct Index {
     try {
       await JikeApi.get().loginWithSmsCode('+86', phone, code);
       this.stopSmsTimer();
+      this.smsDeadline = 0;
       this.smsCountdown = 0;
       this.smsLoginBusy = false;
       this.phoneNumber = '';
@@ -907,29 +944,28 @@ struct Index {
   }
 
   private startQrLogin(): void {
-    if (this.loginBusy) {
+    if (this.loginBusy && this.qrPayload === '') {
       return;
     }
     this.loginBusy = true;
     this.loginError = '';
-    this.loginStatus = '正在生成登录二维码…';
+    this.loginStatus = '';
     this.qrPayload = '';
     this.stopPolling();
-    this.createSessionAndPoll();
+    this.createSessionAndPoll(this.qrEpoch);
   }
 
-  private async createSessionAndPoll(): Promise<void> {
+  private async createSessionAndPoll(epoch: number): Promise<void> {
     try {
       const uuid: string = await JikeApi.get().createLoginSession();
+      if (epoch !== this.qrEpoch) { return; }
       const scanUrl: string = 'https://www.okjike.com/account/scan?uuid=' + encodeURIComponent(uuid);
       this.qrPayload = 'jike://page.jk/web?url=' + encodeURIComponent(scanUrl) +
         '&displayHeader=false&displayFooter=false';
-      this.loginStatus = '请用即刻 App 扫码并在手机上确认登录（二维码约 2 分钟内有效）';
-      this.startPolling(uuid);
-      setTimeout(() => {
-        this.renderQr();
-      }, 400);
+      this.loginStatus = '二维码约 2 分钟内有效';
+      this.schedulePoll(uuid, epoch);
     } catch (err) {
+      if (epoch !== this.qrEpoch) { return; }
       const e: Error = err as Error;
       this.loginError = '生成二维码失败：' + (e.message !== undefined ? e.message : '未知错误');
       this.loginStatus = '';
@@ -937,36 +973,38 @@ struct Index {
     }
   }
 
-  private startPolling(uuid: string): void {
-    this.stopPolling();
-    this.loginTimer = setInterval(() => {
-      this.checkLogin(uuid);
+  // 串行轮询，切换方式、重新生成和退出页面时让旧会话失效。
+  private schedulePoll(uuid: string, epoch: number): void {
+    this.loginTimer = setTimeout(() => {
+      this.loginTimer = -1;
+      this.checkLogin(uuid, epoch);
     }, 2000);
   }
 
-  private async checkLogin(uuid: string): Promise<void> {
-    if (this.pollBusy) {
-      return;
-    }
-    this.pollBusy = true;
+  private async checkLogin(uuid: string, epoch: number): Promise<void> {
+    if (epoch !== this.qrEpoch) { return; }
     try {
-      const result = await JikeApi.get().awaitLogin(uuid);
+      const result = await JikeApi.get().awaitLogin(uuid, () => epoch === this.qrEpoch);
+      if (epoch !== this.qrEpoch) { return; }
       if (result.state === 'confirmed') {
-        this.stopPolling();
         this.onLoggedIn();
-      } else if (result.state === 'expired') {
+        return;
+      }
+      if (result.state === 'expired') {
         this.stopPolling();
+        this.qrPayload = '';
         this.loginError = result.message;
         this.loginStatus = '';
         this.loginBusy = false;
-      } else if (result.state === 'error') {
-        this.loginError = result.message;
+        return;
       }
+      this.loginError = result.state === 'error' ? result.message : '';
     } catch (err) {
-      const e: Error = err as Error;
-      this.loginError = e.message !== undefined ? e.message : '登录轮询失败';
+      if (epoch !== this.qrEpoch) { return; }
+      const e = err as Error;
+      this.loginError = e.message || '登录轮询失败';
     }
-    this.pollBusy = false;
+    this.schedulePoll(uuid, epoch);
   }
 
   private startHome(): void {
@@ -983,6 +1021,10 @@ struct Index {
   }
   private onLoggedIn(): void {
     this.stopPolling();
+    this.stopSmsTimer();
+    this.phoneNumber = '';
+    this.smsCode = '';
+    this.smsStatus = '';
     this.loginBusy = false;
     this.loginStatus = '';
     this.loginError = '';
@@ -992,21 +1034,10 @@ struct Index {
     this.toast('登录成功');
   }
 
-  private renderQr(): void {
-    if (this.qrPayload === '') {
-      return;
-    }
-    const payload: string = JSON.stringify(this.qrPayload);
-    this.webController.runJavaScript('renderQR(' + payload + ')').then(() => {
-      // 渲染成功
-    }).catch(() => {
-      // 页面可能尚未加载完成，onPageEnd 会再次触发
-    });
-  }
-
   private async doLogout(): Promise<void> {
     this.blurInput();
     this.stopPolling();
+    this.stopStoryTimer();
     this.sessionEpoch++;
     this.profileSeq++;
     this.visitorReqSeq++;
@@ -1088,7 +1119,12 @@ struct Index {
     this.composeSending = false;
     this.postLikeBusyIds.clear();
     this.commentLikeBusyIds.clear();
+    this.cancelFeedRestore();
+    this.feedOffset = 0;
+    this.feedMoreFailed = false;
     this.feed = [];
+    this.feedSource.setItems([]);
+    this.postCardHeights.clear();
     this.feedCursor = null;
     this.feedHasMore = true;
     this.feedError = '';
@@ -1118,11 +1154,11 @@ struct Index {
     this.smsCode = '';
     this.smsSending = false;
     this.smsLoginBusy = false;
+    this.smsDeadline = 0;
     this.smsCountdown = 0;
     this.smsError = '';
     this.smsStatus = '';
     this.stopSmsTimer();
-    this.webController = new webview.WebviewController();
     this.screenStack = ['main'];
     this.screen = 'login';
   }
@@ -1138,38 +1174,30 @@ struct Index {
     }
     const epoch = this.sessionEpoch;
     this.feedLoading = true;
-    if (reset) {
-      this.feedCursor = null;
-    }
+    const retryBeforeRefresh = this.feedMoreFailed;
+    this.feedMoreFailed = false;
+    if (reset) { this.feedError = ''; }
+    const cursor = reset ? null : this.feedCursor;
     try {
-      const page = await JikeApi.get().getFollowingFeed(20, reset ? null : this.feedCursor);
+      const page = await JikeApi.get().getFollowingFeed(20, cursor);
       if (epoch !== this.sessionEpoch) { return; }
-      const more: PostUi[] = [];
-      for (const p of page.posts) {
-        more.push(toPostUi(p));
+      // 成功后一起提交列表和游标。失败时保留原列表的下一页位置。
+      const merged: PostUi[] = reset ? [] : this.feed.slice();
+      const seen: Set<string> = new Set();
+      for (const old of merged) { seen.add(old.id); }
+      for (const raw of page.posts) {
+        const item = toPostUi(raw);
+        if (item.id !== '' && !seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
       }
-      if (reset) {
-        this.feed = more;
-      } else {
-        // 翻页可能返回重复动态，按 id 去重后再追加
-        const seen: Set<string> = new Set();
-        for (const old of this.feed) {
-          seen.add(old.id);
-        }
-        const merged: PostUi[] = [];
-        for (const old of this.feed) {
-          merged.push(old);
-        }
-        for (const item of more) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            merged.push(item);
-          }
-        }
-        this.feed = merged;
-      }
+      if (reset) { this.feedRevision++; }
+      this.feed = merged;
+      this.feedSource.setItems(merged);
       this.feedCursor = page.loadMoreKey;
-      this.feedHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+      this.feedHasMore = page.loadMoreKey !== null && page.posts.length > 0 &&
+        (reset || JSON.stringify(cursor) !== JSON.stringify(page.loadMoreKey));
       this.feedError = '';
     } catch (err) {
       if (epoch !== this.sessionEpoch) { return; }
@@ -1178,7 +1206,7 @@ struct Index {
       if (reset && this.feed.length === 0) {
         this.feedError = msg;
       } else {
-        // 已有内容时刷新/翻页失败不清空列表，只提示
+        this.feedMoreFailed = !reset || retryBeforeRefresh;
         this.toast((reset ? '刷新失败：' : '加载更多失败：') + msg);
       }
     }
@@ -1249,13 +1277,14 @@ struct Index {
       this.updateSystemBars();
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 520, curve: Curve.FastOutSlowIn }, reveal);
+      this.getUIContext().animateTo({ duration: 280, curve: Curve.FastOutSlowIn }, reveal);
     } else {
       reveal();
     }
-    const delay: number = this.animEnabled ? 540 : 10;
-    setTimeout(() => {
-      if (this.storyOpen) {
+    const delay: number = this.animEnabled ? 280 : 0;
+    this.storyStartTimer = setTimeout(() => {
+      this.storyStartTimer = -1;
+      if (this.storyOpen && this.storySheetMode === '') {
         this.restartStoryTimer();
       }
     }, delay);
@@ -1272,7 +1301,7 @@ struct Index {
       this.updateSystemBars();
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 460, curve: Curve.FastOutSlowIn }, hide);
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, hide);
     } else {
       hide();
     }
@@ -1481,7 +1510,7 @@ struct Index {
       return;
     }
     this.storySheetMode = '';
-    this.restartStoryTimer();
+    this.restartStoryTimer(true);
   }
 
   private openUserFromStory(username: string, screenName: string): void {
@@ -1489,14 +1518,20 @@ struct Index {
       this.toast('无法查看该用户');
       return;
     }
-    this.closeStorySheet();
     this.closeStory();
+    const epoch = this.sessionEpoch;
     setTimeout(() => {
-      this.openUser(username, screenName);
-    }, this.animEnabled ? 480 : 30);
+      if (epoch === this.sessionEpoch && this.screen === 'main' && !this.storyOpen) {
+        this.openUser(username, screenName);
+      }
+    }, this.animEnabled ? 220 : 0);
   }
 
   private stopStoryTimer(): void {
+    if (this.storyStartTimer !== -1) {
+      clearTimeout(this.storyStartTimer);
+      this.storyStartTimer = -1;
+    }
     if (this.storyTimer !== -1) {
       clearInterval(this.storyTimer);
       this.storyTimer = -1;
@@ -1512,25 +1547,26 @@ struct Index {
     }
   }
 
-  private restartStoryTimer(): void {
+  private restartStoryTimer(resume: boolean = false): void {
     this.stopStoryTimer();
-    this.storyProgress = 0;
-    if (!this.storyOpen || this.storyViewerStories.length === 0) {
+    if (!this.pageActive || !this.storyOpen || this.storySheetMode !== '' || this.storyViewerStories.length === 0) {
       return;
     }
-    this.markActiveStoryRead();
+    if (!resume) { this.storyProgress = 0; }
+    if (!resume || this.storyProgress === 0) { this.markActiveStoryRead(); }
+    const start: number = Date.now() - this.storyProgress * 5000;
     this.storyTimer = setInterval(() => {
-      if (!this.storyOpen) {
+      if (!this.pageActive || !this.storyOpen || this.storySheetMode !== '') {
         this.stopStoryTimer();
         return;
       }
-      const next: number = this.storyProgress + 0.01;
-      if (next >= 1) {
+      const elapsed: number = Math.max(0, Date.now() - start);
+      if (elapsed >= 5000) {
         this.nextStory();
       } else {
-        this.storyProgress = next;
+        this.storyProgress = elapsed / 5000;
       }
-    }, 50);
+    }, 100);
   }
 
   private changeStory(index: number): void {
@@ -1544,7 +1580,7 @@ struct Index {
       this.storyImageAlpha = 1;
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 260, curve: Curve.FastOutSlowIn }, fadeIn);
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, fadeIn);
     } else {
       fadeIn();
     }
@@ -1591,7 +1627,7 @@ struct Index {
           this.storyComposeOpen = true;
         };
         if (this.animEnabled) {
-          this.getUIContext().animateTo({ duration: 360, curve: Curve.FastOutSlowIn }, show);
+          this.getUIContext().animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, show);
         } else {
           show();
         }
@@ -1612,7 +1648,7 @@ struct Index {
       this.storyComposeOpen = false;
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 300, curve: Curve.FastOutSlowIn }, hide);
+      this.getUIContext().animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, hide);
     } else {
       hide();
     }
@@ -1634,7 +1670,7 @@ struct Index {
         this.storyComposeOpen = false;
       };
       if (this.animEnabled) {
-        this.getUIContext().animateTo({ duration: 300, curve: Curve.FastOutSlowIn }, hide);
+        this.getUIContext().animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, hide);
       } else {
         hide();
       }
@@ -1660,6 +1696,7 @@ struct Index {
       }
     }
     this.feed = next;
+    this.feedSource.setItems(next);
     const nextSearch: PostUi[] = [];
     for (const item of this.searchPosts) {
       if (item.id === post.id) {
@@ -1743,7 +1780,7 @@ struct Index {
       this.pushStack('detail');
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 520, curve: Curve.FastOutSlowIn }, showDetail);
+      this.getUIContext().animateTo({ duration: 280, curve: Curve.FastOutSlowIn }, showDetail);
     } else {
       showDetail();
     }
@@ -3409,7 +3446,7 @@ struct Index {
       this.closeTopLayer('detail');
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 520, curve: Curve.FastOutSlowIn }, showTarget);
+      this.getUIContext().animateTo({ duration: 280, curve: Curve.FastOutSlowIn }, showTarget);
     } else {
       showTarget();
     }
@@ -3561,21 +3598,41 @@ struct Index {
     if (this.feedTravel > 24 && y > 48) { this.headerCollapsed = true; }
     if (this.feedTravel < -16) { this.headerCollapsed = false; }
   }
+  private cancelFeedRestore(): void {
+    if (this.feedRestoreTimer !== -1) {
+      clearTimeout(this.feedRestoreTimer);
+      this.feedRestoreTimer = -1;
+    }
+  }
+
   private switchTab(index: number): void {
     this.blurInput();
     const wasActive: number = this.activeTab;
+    if (wasActive === 0 && index !== 0 && this.feed.length > 0 && this.feedRestoreTimer === -1) {
+      this.feedOffset = Math.max(0, this.readOffset(this.feedScroller));
+    }
+    this.cancelFeedRestore();
     this.activeTab = index;
     if (index === 0) {
       this.resetFeedHeader();
-      // 单击底栏「关注」：回到顶部并刷新首页
       if (wasActive === 0) {
-        this.feedScroller.scrollToIndex(0, this.animEnabled, ScrollAlign.START);
-      }
-      if (!this.feedLoading) {
-        this.loadFeed(true);
-      }
-      if (!this.storiesLoading) {
-        this.loadStories(true);
+        // 重复点击关注才回顶刷新，空列表没有挂载 Scroller。
+        this.feedOffset = 0;
+        if (this.feed.length > 0) {
+          this.feedScroller.scrollToIndex(0, this.animEnabled, ScrollAlign.START);
+        }
+        if (!this.feedLoading) { this.loadFeed(true); }
+        if (!this.storiesLoading) { this.loadStories(true); }
+      } else {
+        if (this.feed.length === 0 && !this.feedLoading) { this.loadFeed(true); }
+        if (!this.storiesLoaded && !this.storiesLoading) { this.loadStories(true); }
+        if (this.feedOffset > 0 && this.feed.length > 0) {
+          this.feedRestoreTimer = setTimeout(() => {
+            this.feedRestoreTimer = -1;
+            if (this.activeTab !== 0 || this.feed.length === 0) { return; }
+            this.feedScroller.scrollTo({ xOffset: 0, yOffset: this.feedOffset, animation: false });
+          }, 32);
+        }
       }
     } else if (index === 1) {
       // 首次进入「发现」时加载动态广场的随机板块/随机内容；之后可用页内「换一批」刷新
@@ -3600,7 +3657,7 @@ struct Index {
         this.LoginView()
       } else if (this.screen === 'boot' || this.screenStack.length === 0 || this.screenStack[0] !== 'main') {
         Column() {
-          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), moving: this.animEnabled, dark: this.darkNow() })
           Text('枝间').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
         }
         .width('100%')
@@ -3752,7 +3809,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.pageWidth = this.areaNumber(newValue.width);
       this.pageHeight = this.areaNumber(newValue.height);
@@ -3815,25 +3872,21 @@ struct Index {
         Column() {
           if (this.loginMode === 'qr') {
             Stack() {
-              Web({ src: $rawfile('qr.html'), controller: this.webController })
-                .width(236)
-                .height(236)
-                .backgroundColor('#FFFFFF')
-                .onPageEnd(() => {
-                  this.renderQr();
-                })
-              if (this.qrPayload === '') {
+              if (this.qrPayload !== '') {
+                QRCode(this.qrPayload)
+                  .width('86%').aspectRatio(1).color('#000000').backgroundColor('#FFFFFF')
+                  .accessibilityText('登录二维码')
+              } else {
                 Column({ space: 4 }) {
-                  BranchBirds({ moving: this.loginBusy, dark: this.darkNow() })
+                  BranchBirds({ yellow: this.isYellow(), moving: this.loginBusy && this.animEnabled, dark: this.darkNow() })
                   Text(this.loginBusy ? '正在生成二维码…' : '点击下方按钮生成二维码')
                     .fontSize(13).fontColor(this.tc('#555555'))
                 }
                 .width('100%').height('100%').justifyContent(FlexAlign.Center)
-                .backgroundColor(this.pc('#F2F7F3', '#172D28'))
+                .backgroundColor(this.isYellow() ? this.pc('#FFF9E6', '#1C1C1E') : this.pc('#F2F7F3', '#172D28'))
               }
             }
-            .width(236)
-            .height(236)
+            .width('100%').constraintSize({ maxWidth: 236 }).aspectRatio(1)
             .backgroundColor('#FFFFFF')
             .borderRadius(16).clip(true)
 
@@ -3854,7 +3907,7 @@ struct Index {
               .margin({ top: 16 })
               .backgroundColor(this.accentBg())
               .fontColor(this.onAccent())
-              .enabled(!this.loginBusy)
+              .enabled(!this.loginBusy || this.qrPayload !== '')
               .onClick(() => {
                 this.startQrLogin();
               })
@@ -3865,6 +3918,7 @@ struct Index {
                 .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
                 .margin({ right: 8 })
               TextInput({ placeholder: '请输入手机号', text: this.phoneNumber })
+                .enabled(!this.smsSending && !this.smsLoginBusy)
                 .type(InputType.PhoneNumber)
                 .maxLength(11)
                 .layoutWeight(1)
@@ -3874,6 +3928,11 @@ struct Index {
                 .placeholderColor(this.tc('#999999'))
                 .backgroundColor(Color.Transparent)
                 .onChange((value: string) => {
+                  if (this.phoneNumber !== value) {
+                    this.smsCode = '';
+                    this.smsStatus = '';
+                    this.smsError = '';
+                  }
                   this.phoneNumber = value;
                 })
             }
@@ -3896,6 +3955,7 @@ struct Index {
                 .backgroundColor(Color.Transparent)
                 .onChange((value: string) => {
                   this.smsCode = value;
+                  this.smsError = '';
                 })
               Button(this.smsCountdown > 0 ? this.smsCountdown + 's 后重发' : (this.smsSending ? '发送中…' : '获取验证码'))
                 .height(36)
@@ -3928,7 +3988,7 @@ struct Index {
               .margin({ top: 20 })
               .backgroundColor(this.accentBg())
               .fontColor(this.onAccent())
-              .enabled(!this.smsLoginBusy)
+              .enabled(!this.smsLoginBusy && !this.smsSending)
               .onClick(() => {
                 this.loginBySms();
               })
@@ -4061,11 +4121,11 @@ struct Index {
       Divider()
         .width(16)
         .strokeWidth(2.5)
-        .color(this.accentBg())
+        .color(this.isYellow() ? '#FFD60A' : this.accentBg())
         .margin({ top: 3 })
         .opacity(this.activeTab === index ? 1 : 0)
         .scale({ x: this.activeTab === index ? 1 : 0.3, y: 1 })
-        .animation({ duration: this.animEnabled ? 240 : 0, curve: Curve.FastOutSlowIn })
+        .animation({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn })
     }
     .layoutWeight(1)
     .height('100%')
@@ -4081,13 +4141,13 @@ struct Index {
     Stack() {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(24)
-        .fontColor([this.onAccent()])
+        .fontColor([this.isYellow() ? '#111111' : this.onAccent()])
         .fontWeight(FontWeight.Bold)
     }
     .width(46)
     .height(46)
     .borderRadius(23)
-    .backgroundColor(this.accentBg())
+    .backgroundColor(this.isYellow() ? '#FFD60A' : this.accentBg())
     .shadow({ radius: 10, color: this.accentShadow(), offsetY: 3 })
     .onClick(() => {
       this.openCompose();
@@ -4189,13 +4249,13 @@ struct Index {
         Stack() {
           SymbolGlyph($r('sys.symbol.plus'))
             .fontSize(9)
-            .fontColor([this.onAccent()])
+            .fontColor([this.isYellow() ? '#111111' : this.onAccent()])
             .fontWeight(FontWeight.Bold)
         }
         .width(16)
         .height(16)
         .borderRadius(8)
-        .backgroundColor(this.accentBg())
+        .backgroundColor(this.isYellow() ? '#FFD60A' : this.accentBg())
         .border({ width: 1.5, color: this.pc('#FFFFFF', '#1C1C1E') })
       }
       .width(41)
@@ -4246,7 +4306,7 @@ struct Index {
             .height(44)
             .borderRadius(22)
             .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-            .border({ width: 1.5, color: this.accentInk() })
+            .border({ width: 1.5, color: this.isYellow() ? '#FF4D8D' : this.accentInk() })
             .rotate({ angle: 14 })
             .translate({ x: 4, y: 1 })
           }
@@ -4264,7 +4324,9 @@ struct Index {
         .borderRadius(21.5)
         .linearGradient({
           angle: 135,
-          colors: [[this.accentInk(), 0.0], [this.accentInk(), 0.45], [this.accentCoral(), 1.0]]
+          colors: this.isYellow()
+            ? [['#FFD60A', 0.0], ['#FF9F0A', 0.45], ['#FF4D8D', 1.0]]
+            : [[this.accentInk(), 0.0], [this.accentInk(), 0.45], [this.accentCoral(), 1.0]]
         })
         .shadow({ radius: 10, color: this.storyRingShadow(), offsetY: 3 })
         Text(group.authorName === '' ? '即友' : group.authorName)
@@ -4361,7 +4423,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       } else if (this.feed.length === 0 && this.feedLoading) {
         Column() {
-          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), moving: this.animEnabled, dark: this.darkNow() })
           Text('正在加载关注动态…').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 8 })
         }
         .width('100%')
@@ -4370,7 +4432,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       } else if (this.feed.length === 0) {
         Column() {
-          BranchBirds({ dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), dark: this.darkNow() })
           Text('还没有动态').fontSize(14).fontColor(this.tc('#888888'))
           Text('点击底栏中间的「＋」，或到「发现」里看看').fontSize(12).fontColor(this.tc('#666666')).margin({ top: 8 })
         }
@@ -4384,11 +4446,12 @@ struct Index {
           ListItem() {
             Row().width('100%').height(90)
           }
-          ForEach(this.feed, (item: PostUi) => {
+          LazyForEach(this.feedSource, (item: PostUi) => {
             ListItem() {
               this.PostCard(item, 'feed')
             }
-          }, (item: PostUi) => item.id + '_' + item.liked + '_' + item.likeCount + '_' + item.commentCount + '_' + item.pinned)
+          }, (item: PostUi) => 'feed_' + this.feedRevision + '_' + item.id + '_' + item.liked + '_' +
+            item.likeCount + '_' + item.commentCount + '_' + item.repostCount + '_' + item.pinned)
           ListItem() {
             this.FeedFooter()
           }
@@ -4398,11 +4461,12 @@ struct Index {
         .padding({ left: 12, right: 12 })
         .contentEndOffset(104)
         .edgeEffect(EdgeEffect.Spring)
+        .cachedCount(2)
         .onDidScroll(() => { this.trackFeed(); })
         .onReachStart(() => { this.resetFeedHeader(); })
 
         .onReachEnd(() => {
-          if (!this.feedLoading && this.feedHasMore && this.feed.length > 0) {
+          if (!this.feedLoading && !this.feedMoreFailed && this.feedHasMore && this.feed.length > 0) {
             this.loadFeed(false);
           }
         })
@@ -4423,7 +4487,7 @@ struct Index {
       .height(90)
       .translate({ y: this.headerCollapsed ? -108 : 0 })
       .opacity(this.headerCollapsed ? 0 : 1)
-      .animation({ duration: this.animEnabled ? 200 : 0, curve: Curve.FastOutSlowIn })
+      .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
       .hitTestBehavior(this.headerCollapsed ? HitTestMode.None : HitTestMode.Transparent)
       .zIndex(3)
     }
@@ -4437,6 +4501,9 @@ struct Index {
       if (this.feedLoading) {
         LoadingProgress().width(20).height(20)
         Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+      } else if (this.feedMoreFailed) {
+        Text('加载失败，点击重试').fontSize(13).fontColor(this.accentInk()).padding(10)
+          .onClick(() => { this.loadFeed(false); })
       } else if (this.feedHasMore) {
         Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
       } else {
@@ -5059,13 +5126,13 @@ struct Index {
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 24 })
-        .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+        .backgroundColor(this.pageBg())
         .border({ width: { top: 0.5 }, color: this.pc('#E6E8EC', '#2A2A2E') })
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .clip(true)
     // 官方共享元素一镜到底：与来源卡片绑定同一 id，从卡片位置展开到全屏 / 收回原位
     .geometryTransition('post_hero_' + this.detailSourceScope + '_' + this.detail.id)
@@ -5311,6 +5378,7 @@ struct Index {
                 } else if (idx === this.storyIndex) {
                   Row()
                     .width(Math.min(100, Math.max(0, this.storyProgress * 100)) + '%')
+                    .animation({ duration: this.animEnabled ? 100 : 0, curve: Curve.Linear })
                     .height(3)
                     .borderRadius(1.5)
                     .backgroundColor(this.tc('#111111'))
@@ -5321,8 +5389,7 @@ struct Index {
               .borderRadius(1.5)
               .backgroundColor(this.pc('#22000000', '#4DFFFFFF'))
               .clip(true)
-            }, (item: StoryUi, idx: number) => item.id + '_' + idx + '_' +
-              (idx === this.storyIndex ? Math.round(this.storyProgress * 50) : 0))
+            }, (item: StoryUi, idx: number) => item.id + '_' + idx)
           }
           .width('100%')
           .padding({ left: 4, right: 4, top: 2 })
@@ -5659,7 +5726,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideYTransition())
     .zIndex(12)
     .onTouch((event: TouchEvent) => {
@@ -5809,12 +5876,12 @@ struct Index {
       }
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 24 })
-      .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+      .backgroundColor(this.pageBg())
       .border({ width: { top: 0.5 }, color: this.pc('#E6E8EC', '#2A2A2E') })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideYTransition())
   }
   @Builder
@@ -6165,7 +6232,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideYTransition())
   }
 
@@ -6216,7 +6283,7 @@ struct Index {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .margin({ top: 6, bottom: 4 })
       .borderRadius(24)
-      .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+      .backgroundColor(this.pageBg())
 
       Row({ space: 6 }) {
         ForEach(['综合', '动态', '用户', '圈子'], (label: string, index: number) => {
@@ -6346,7 +6413,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .padding({ top: 10 })
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.tabTransition())
   }
 
@@ -6441,7 +6508,7 @@ struct Index {
 
       if (this.discoverLoading && this.discoverPosts.length === 0) {
         Column() {
-          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), moving: this.animEnabled, dark: this.darkNow() })
           Text('正在逛动态广场…').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 8 })
         }
         .width('100%')
@@ -6460,7 +6527,7 @@ struct Index {
         .padding(24)
       } else if (this.discoverPosts.length === 0) {
         Column() {
-          BranchBirds({ dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), dark: this.darkNow() })
           Text('还没有发现内容').fontSize(14).fontColor(this.tc('#888888'))
           Text('点右上角「换一批」再逛逛').fontSize(12).fontColor(this.tc('#666666')).margin({ top: 8 })
         }
@@ -6570,7 +6637,7 @@ struct Index {
 
       if (this.topicLoading && this.topicPosts.length === 0) {
         Column() {
-          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), moving: this.animEnabled, dark: this.darkNow() })
           Text('正在加载话题动态…').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 8 })
         }
         .width('100%')
@@ -6589,7 +6656,7 @@ struct Index {
         .padding(24)
       } else if (this.topicPosts.length === 0) {
         Column() {
-          BranchBirds({ dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), dark: this.darkNow() })
           Text('这个话题下还没有动态').fontSize(14).fontColor(this.tc('#888888'))
         }
         .width('100%')
@@ -6635,7 +6702,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .alignItems(HorizontalAlign.Center)
     .transition(this.slideXTransition())
   }
@@ -6694,7 +6761,7 @@ struct Index {
 
       if (this.noticesLoading && this.notices.length === 0) {
         Column() {
-          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), moving: this.animEnabled, dark: this.darkNow() })
           Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 8 })
         }
         .width('100%')
@@ -6714,7 +6781,7 @@ struct Index {
         .padding(24)
       } else if (this.filteredNotices().length === 0) {
         Column() {
-          BranchBirds({ dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), dark: this.darkNow() })
           Text(this.noticeEmptyText())
             .fontSize(13)
             .fontColor(this.tc('#999999'))
@@ -6980,7 +7047,7 @@ struct Index {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.animEnabled })
-              .selectedColor(this.accentBg())
+              .selectedColor(this.isYellow() ? '#FFD60A' : this.accentBg())
               .onChange((isOn: boolean) => {
                 this.animEnabled = isOn;
                 this.persistSetting('anim', isOn);
@@ -7010,7 +7077,7 @@ struct Index {
             Row({ space: 12 }) {
               Image($r('app.media.icon')).width(48).height(48).borderRadius(14)
               Column({ space: 4 }) {
-                Text('枝间  v1.3.0').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                Text('枝间  v1.3.1').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
                 Text('在枝间，听见彼此。').fontSize(12).fontColor(this.accentInk())
               }.alignItems(HorizontalAlign.Start)
             }.width('100%').margin({ top: 12 })
@@ -7049,7 +7116,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideXTransition())
   }
 
@@ -7257,7 +7324,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideXTransition())
   }
 
@@ -7313,7 +7380,7 @@ struct Index {
         .padding(24)
       } else if (this.userListUsers.length === 0) {
         Column() {
-          BranchBirds({ dark: this.darkNow() })
+          BranchBirds({ yellow: this.isYellow(), dark: this.darkNow() })
           Text(this.userListKind === 'following' ? '还没有关注任何人' : '还没有粉丝')
             .fontSize(13)
             .fontColor(this.tc('#999999'))
@@ -7391,7 +7458,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideXTransition())
   }
 
@@ -7602,7 +7669,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
+    .backgroundColor(this.pageBg())
     .transition(this.slideXTransition())
   }
 
@@ -7881,18 +7948,17 @@ struct Index {
       if (!this.previewOpen || this.previewClosing) {
         return;
       }
-      this.getUIContext().animateTo({ duration: this.animEnabled ? 320 : 0, curve: Curve.FastOutSlowIn }, () => {
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 220 : 0, curve: Curve.FastOutSlowIn }, () => {
         this.backdropAlpha = 1;
         this.previewScale = 1;
         this.viewerX = 0;
         this.viewerY = 0;
       });
-    }, 30);
+    }, this.animEnabled ? 16 : 0);
   }
 
   private resetPreviewSwipe(): void {
-    this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
-
+    this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: Curve.FastOutSlowIn }, () => {
       this.previewSwipeY = 0;
     });
   }
@@ -7914,13 +7980,13 @@ struct Index {
 
   private togglePreviewZoom(): void {
     if (this.previewScale > 1.01) {
-      this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: Curve.FastOutSlowIn }, () => {
         this.previewScale = 1;
         this.previewTx = 0;
         this.previewTy = 0;
       });
     } else {
-      this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: Curve.FastOutSlowIn }, () => {
         this.previewScale = 2.2;
       });
     }
@@ -7977,7 +8043,7 @@ struct Index {
     this.previewTx = 0;
     this.previewTy = 0;
     this.getUIContext().animateTo({
-      duration: this.animEnabled ? 280 : 0,
+      duration: this.animEnabled ? 180 : 0,
       curve: Curve.FastOutSlowIn,
       onFinish: () => {
         this.previewOpen = false;
