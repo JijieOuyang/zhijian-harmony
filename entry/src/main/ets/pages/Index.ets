@@ -1,3 +1,4 @@
+import { AccentPicker, BranchBirds, paletteFor } from './Brand';
 import { abilityAccessCtrl, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { resourceManager } from '@kit.LocalizationKit';
@@ -230,7 +231,7 @@ struct Index {
 
   // 设置项：使用独立 preferences 文件持久化，启动时显式读取，保证重启后仍然生效
   @State themeMode: string = 'system'; // system / light / dark
-  @State accentStyle: string = 'teal'; // teal 青绿 / yellow 活力黄
+  @State accentStyle: string = 'forest';
   @State glassLevel: number = 1;       // 0 清透 / 1 标准 / 2 浓厚
   @State animEnabled: boolean = true;   // 页面切换动画
   @State systemDark: boolean = false;
@@ -430,10 +431,8 @@ struct Index {
       if (themeVal === 'system' || themeVal === 'light' || themeVal === 'dark') {
         this.themeMode = themeVal as string;
       }
-      const accentVal: preferences.ValueType = await this.settingsPrefs.get('accent', 'teal');
-      if (accentVal === 'teal' || accentVal === 'yellow') {
-        this.accentStyle = accentVal as string;
-      }
+      const accentVal = await this.settingsPrefs.get('accent', 'forest');
+      if (typeof accentVal === 'string') { this.accentStyle = paletteFor(accentVal).key; }
       const glassVal: preferences.ValueType = await this.settingsPrefs.get('glass', 1);
       if (typeof glassVal === 'number' && (glassVal === 0 || glassVal === 1 || glassVal === 2)) {
         this.glassLevel = glassVal as number;
@@ -474,10 +473,11 @@ struct Index {
         ctx.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
       }
       const chromeDark: boolean = dark || this.previewOpen || this.storyOpen;
+      const barColor = this.previewOpen || this.storyOpen ? '#000000' : this.pc('#F7F8F4', '#101B18');
       const props: window.SystemBarProperties = {
-        statusBarColor: chromeDark ? '#000000' : '#FFFFFF',
+        statusBarColor: barColor,
         statusBarContentColor: chromeDark ? '#FFFFFF' : '#000000',
-        navigationBarColor: chromeDark ? '#000000' : '#FFFFFF',
+        navigationBarColor: barColor,
         navigationBarContentColor: chromeDark ? '#FFFFFF' : '#000000'
       };
       window.getLastWindow(ctx).then((win: window.Window) => {
@@ -550,7 +550,7 @@ struct Index {
   // 文本/图标语义色：浅色值 → 深色模式对应值
   private tc(light: string): string {
     if (!this.darkNow()) {
-      return light;
+      return light === '#111111' ? '#172D28' : light;
     }
     if (light === '#111111') { return '#FFFFFF'; }
     if (light === '#333333') { return '#F2F2F7'; }
@@ -571,109 +571,50 @@ struct Index {
     return this.darkNow() ? dark : light;
   }
 
-  private isYellowAccent(): boolean {
-    return this.accentStyle === 'yellow';
-  }
-
-  // 强调色块（按钮、头像、选中的选项）：
-  // 青绿方案取自图标青绿 #2CC4BD，浅色模式亮青绿 + 深色字、深色模式稍沉青绿 + 深色字；
-  // 活力黄方案保留原配色：浅色模式亮黄 #FFD60A + 深色字，深色模式深灰块 #48484A + 白字。
   private accentBg(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#48484A' : '#FFD60A';
-    }
-    return this.darkNow() ? '#20B2AA' : '#2CC4BD';
+    const palette = paletteFor(this.accentStyle);
+    return this.darkNow() ? palette.dark : palette.light;
   }
 
   private onAccent(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#FFFFFF' : '#111111';
-    }
-    return this.darkNow() ? '#041C1A' : '#06211F';
+    return this.darkNow() ? '#142320' : '#FFFFFF';
   }
 
-  // 话题、置顶等强调文字与浅底色
   private accentInk(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#E5C543' : '#8A6D00';
-    }
-    return this.darkNow() ? '#7DE3DA' : '#0B6E68';
-  }
-
-  private accentSoftBg(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#3A3320' : '#FFF4CC';
-    }
-    return this.darkNow() ? '#143E3A' : '#DFF7F4';
-  }
-
-  // 珊瑚橙点缀色（通知预览、状态环渐变）
-  private accentCoral(): string {
-    return this.isYellowAccent() ? '#FF9F0A' : '#FA815D';
-  }
-
-  private accentCoralInk(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#E5C543' : '#8A6D00';
-    }
-    return this.darkNow() ? '#FF9E85' : '#B8432B';
-  }
-
-  private accentCoralBg(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#3A3320' : '#FFF6D6';
-    }
-    return this.darkNow() ? '#3F231C' : '#FFE9E2';
-  }
-
-  private visitorIconBg(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#3A3320' : '#FFF3C4';
-    }
-    return this.darkNow() ? '#143E3A' : '#DFF7F4';
-  }
-
-  private visitorIconColor(): string {
-    return this.isYellowAccent() ? this.tc('#111111') : this.accentInk();
+    return this.accentBg();
   }
 
   private accentShadow(): string {
-    if (this.isYellowAccent()) {
-      return '#40FFD60A';
-    }
-    return this.darkNow() ? '#3320B2AA' : '#402CC4BD';
+    return '#35' + this.accentBg().slice(1);
   }
 
-  // 底栏发布按钮：活力黄方案保留旧版「深浅色始终亮黄 + 黑色加号」
-  private composeBg(): string {
-    return this.isYellowAccent() ? '#FFD60A' : this.accentBg();
+  private accentSoftBg(): string {
+    const palette = paletteFor(this.accentStyle);
+    return this.darkNow() ? palette.softDark : palette.softLight;
   }
 
-  private composeFg(): string {
-    return this.isYellowAccent() ? '#111111' : this.onAccent();
+  private accentCoral(): string {
+    return this.accentStyle === 'mono' ? this.accentInk() : '#FF805F';
   }
 
-  private composeShadow(): string {
-    return this.isYellowAccent() ? '#40FFD60A' : this.accentShadow();
+  private accentCoralInk(): string {
+    return this.accentStyle === 'mono' ? this.accentInk() : this.pc('#AC4425', '#FFB39B');
+  }
+
+  private accentCoralBg(): string {
+    return this.accentStyle === 'mono' ? this.accentSoftBg() : this.pc('#FFEAE1', '#482B22');
   }
 
   private accentRingShadow(): string {
-    if (this.isYellowAccent()) {
-      return '#55FFD60A';
-    }
-    return this.darkNow() ? '#5520B2AA' : '#552CC4BD';
+    return '#48' + this.accentBg().slice(1);
   }
 
   private storyRingShadow(): string {
-    if (this.darkNow()) {
-      return '#4D000000';
-    }
-    return this.isYellowAccent() ? '#33FF9F0A' : '#33FA815D';
+    return this.darkNow() ? '#4D000000' : '#30' + this.accentCoral().slice(1);
   }
-
   // 卡片外观：正文卡片保持纯色、轻微圆角，不再叠加毛玻璃/渐变/描边，把玻璃质感留给悬浮导航与弹窗
   private cardBg(): string {
-    return this.darkNow() ? '#1C1C1E' : '#FFFFFF';
+    return this.darkNow() ? '#172D28' : '#FFFFFF';
   }
 
   private cardBlur(): BlurStyle {
@@ -725,11 +666,11 @@ struct Index {
 
   private resetSettings(): void {
     this.themeMode = 'system';
-    this.accentStyle = 'teal';
+    this.accentStyle = 'forest';
     this.glassLevel = 1;
     this.animEnabled = true;
     this.persistSetting('theme', 'system');
-    this.persistSetting('accent', 'teal');
+    this.persistSetting('accent', 'forest');
     this.persistSetting('glass', 1);
     this.persistSetting('anim', true);
     this.initGlass();
@@ -2783,7 +2724,7 @@ struct Index {
         title: '放弃转发？',
         message: '已输入的配文不会保留。',
         buttons: [
-          { text: '继续编辑', color: '#0A59F7' },
+          { text: '继续编辑', color: this.accentInk() },
           { text: '放弃', color: '#D93025' }
         ]
       }).then((res) => {
@@ -3549,8 +3490,8 @@ struct Index {
         title: '保留这次编辑？',
         message: '保存草稿后，下次打开发布页会自动恢复文字与所选圈子（图片不保留）。',
         buttons: [
-          { text: '继续编辑', color: '#0A59F7' },
-          { text: '保存草稿', color: '#0A59F7' },
+          { text: '继续编辑', color: this.accentInk() },
+          { text: '保存草稿', color: this.accentInk() },
           { text: '放弃', color: '#D93025' }
         ]
       }).then(async (res) => {
@@ -3588,7 +3529,7 @@ struct Index {
         title: '退出登录',
         message: '退出后需要重新扫码或使用手机号验证码登录。',
         buttons: [
-          { text: '取消', color: '#0A59F7' },
+          { text: '取消', color: this.accentInk() },
           { text: '退出登录', color: '#D93025' }
         ]
       }).then((res) => {
@@ -3659,8 +3600,8 @@ struct Index {
         this.LoginView()
       } else if (this.screen === 'boot' || this.screenStack.length === 0 || this.screenStack[0] !== 'main') {
         Column() {
-          LoadingProgress().width(40).height(40)
-          Text('正在启动…').fontSize(14).fontColor(this.tc('#888888')).margin({ top: 12 })
+          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
+          Text('枝间').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
         }
         .width('100%')
         .height('100%')
@@ -3811,7 +3752,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.pageWidth = this.areaNumber(newValue.width);
       this.pageHeight = this.areaNumber(newValue.height);
@@ -3831,9 +3772,11 @@ struct Index {
   LoginView() {
     Scroll() {
       Column() {
-        Text('汐页').fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ top: 64 })
-        Text('非官方 HarmonyOS 第三方客户端 · 仅供学习研究')
-          .fontSize(13).fontColor(this.tc('#888888')).margin({ top: 8 })
+        Image($r('app.media.icon')).width(76).height(76).borderRadius(22).margin({ top: 52 })
+          .accessibilityLevel('no')
+        Text($r('app.string.EntryAbility_label')).fontSize(30).fontWeight(FontWeight.Bold)
+          .letterSpacing(3).fontColor(this.tc('#111111')).margin({ top: 12 })
+        Text('在枝间，听见彼此。').fontSize(14).fontColor(this.accentInk()).margin({ top: 5 })
 
         // 登录方式切换：扫码 / 手机号验证码
         Row() {
@@ -3880,13 +3823,19 @@ struct Index {
                   this.renderQr();
                 })
               if (this.qrPayload === '') {
-                Text('点击下方按钮生成二维码').fontSize(12).fontColor(this.tc('#999999'))
+                Column({ space: 4 }) {
+                  BranchBirds({ moving: this.loginBusy, dark: this.darkNow() })
+                  Text(this.loginBusy ? '正在生成二维码…' : '点击下方按钮生成二维码')
+                    .fontSize(13).fontColor(this.tc('#555555'))
+                }
+                .width('100%').height('100%').justifyContent(FlexAlign.Center)
+                .backgroundColor(this.pc('#F2F7F3', '#172D28'))
               }
             }
             .width(236)
             .height(236)
             .backgroundColor('#FFFFFF')
-            .borderRadius(10)
+            .borderRadius(16).clip(true)
 
             if (this.loginStatus !== '') {
               Text(this.loginStatus)
@@ -4007,16 +3956,17 @@ struct Index {
         .shadow({ radius: 30, color: this.darkNow() ? '#73000000' : '#3D101828', offsetY: 11 })
         .systemMaterial(this.glassPanel)
 
-        Text(this.loginMode === 'qr'
-          ? '登录方式：扫码登录（即刻 App → 扫一扫）。接口来自网页版逆向，可能随官方改动失效。'
-          : '登录方式：手机号 + 短信验证码登录（+86）。接口来自逆向，可能随官方改动失效。')
-          .fontSize(11).fontColor(this.tc('#AAAAAA')).margin({ top: 20 }).width('82%').textAlign(TextAlign.Center)
+        Text('枝间由独立开发者制作，与即刻官方无关。')
+          .fontSize(12).fontColor(this.tc('#555555')).margin({ top: 18 }).width('88%').textAlign(TextAlign.Center)
+        Text(this.loginMode === 'qr' ? '请使用即刻 App 扫码，并在手机上确认登录。' : '使用即刻账号登录，目前仅支持 +86 手机号。')
+          .fontSize(11).fontColor(this.tc('#666666')).margin({ top: 5 }).width('88%').textAlign(TextAlign.Center)
       }
       .width('100%')
       .padding({ bottom: 40 })
     }
     .width('100%')
     .height('100%')
+    .align(Alignment.Top)
     .transition(this.scaleTransition(0.96))
   }
   @Builder
@@ -4081,18 +4031,32 @@ struct Index {
   TabItem(title: string, index: number) {
     Column() {
       if (index === 0) {
-        this.LineIcon('home', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#505058', '#D6D6DB'))
+        SymbolGlyph(this.activeTab === index ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
+          .fontSize(22).fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
       } else if (index === 1) {
-        this.LineIcon('search', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#505058', '#D6D6DB'))
+        Stack() {
+          Circle().width(18).height(18).fill(Color.Transparent).strokeWidth(1.6)
+            .stroke(this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB'))
+          SymbolGlyph($r('sys.symbol.compass')).fontSize(15).rotate({ angle: 38 })
+            .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+        }.width(22).height(22)
       } else if (index === 2) {
-        this.LineIcon('bell', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#505058', '#D6D6DB'))
+        Stack({ alignContent: Alignment.TopEnd }) {
+          SymbolGlyph($r('sys.symbol.bell')).fontSize(22)
+            .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+          if (this.unreadCount > 0) {
+            Circle().width(8).height(8).fill(this.accentCoral()).translate({ x: 2 })
+              .accessibilityText('有未读通知')
+          }
+        }
       } else {
-        this.LineIcon('user', 22, this.activeTab === index ? this.tc('#111111') : this.pc('#505058', '#D6D6DB'))
+        SymbolGlyph($r('sys.symbol.person')).fontSize(22)
+          .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
       }
       Text(title)
         .fontSize(12)
         .margin({ top: 3 })
-        .fontColor(this.activeTab === index ? this.tc('#111111') : this.pc('#505058', '#D6D6DB'))
+        .fontColor(this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB'))
         .fontWeight(this.activeTab === index ? FontWeight.Medium : FontWeight.Normal)
       Divider()
         .width(16)
@@ -4117,14 +4081,14 @@ struct Index {
     Stack() {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(24)
-        .fontColor([this.composeFg()])
+        .fontColor([this.onAccent()])
         .fontWeight(FontWeight.Bold)
     }
     .width(46)
     .height(46)
     .borderRadius(23)
-    .backgroundColor(this.composeBg())
-    .shadow({ radius: 10, color: this.composeShadow(), offsetY: 3 })
+    .backgroundColor(this.accentBg())
+    .shadow({ radius: 10, color: this.accentShadow(), offsetY: 3 })
     .onClick(() => {
       this.openCompose();
     })
@@ -4146,8 +4110,8 @@ struct Index {
             .color(this.tc('#888888'))
             .margin({ left: 2, right: 4 })
         } else if (this.storiesLoaded && this.storyGroups.length === 0) {
-          Text('暂无关注人的状态')
-            .fontSize(10)
+          Text('暂无好友状态')
+            .fontSize(11)
             .fontColor(this.tc('#888888'))
             .maxLines(2)
             .width(74)
@@ -4282,7 +4246,7 @@ struct Index {
             .height(44)
             .borderRadius(22)
             .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-            .border({ width: 1.5, color: this.isYellowAccent() ? '#FF4D8D' : '#2CC4BD' })
+            .border({ width: 1.5, color: this.accentInk() })
             .rotate({ angle: 14 })
             .translate({ x: 4, y: 1 })
           }
@@ -4300,9 +4264,7 @@ struct Index {
         .borderRadius(21.5)
         .linearGradient({
           angle: 135,
-          colors: this.isYellowAccent()
-            ? [['#FFD60A', 0.0], ['#FF9F0A', 0.45], ['#FF4D8D', 1.0]]
-            : [['#2CC4BD', 0.0], ['#16A39C', 0.5], ['#FA815D', 1.0]]
+          colors: [[this.accentInk(), 0.0], [this.accentInk(), 0.45], [this.accentCoral(), 1.0]]
         })
         .shadow({ radius: 10, color: this.storyRingShadow(), offsetY: 3 })
         Text(group.authorName === '' ? '即友' : group.authorName)
@@ -4341,7 +4303,7 @@ struct Index {
               .color(this.tc('#888888'))
               .margin({ left: 2, right: 4 })
           } else if (this.storiesLoaded && this.storyGroups.length === 0) {
-            Text('暂无关注人的状态')
+            Text('暂无好友状态')
               .fontSize(10)
               .fontColor(this.tc('#888888'))
               .maxLines(2)
@@ -4389,7 +4351,7 @@ struct Index {
       if (this.feedError !== '') {
         Column() {
           Text(this.feedError).fontSize(13).fontColor(this.tc('#D93025'))
-          Text('点击重试').fontSize(13).fontColor(this.tc('#0A59F7')).margin({ top: 8 }).onClick(() => {
+          Text('点击重试').fontSize(13).fontColor(this.accentInk()).margin({ top: 8 }).onClick(() => {
             this.loadFeed(true);
           })
         }
@@ -4399,7 +4361,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       } else if (this.feed.length === 0 && this.feedLoading) {
         Column() {
-          LoadingProgress().width(32).height(32)
+          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
           Text('正在加载关注动态…').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 8 })
         }
         .width('100%')
@@ -4408,8 +4370,9 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       } else if (this.feed.length === 0) {
         Column() {
+          BranchBirds({ dark: this.darkNow() })
           Text('还没有动态').fontSize(14).fontColor(this.tc('#888888'))
-          Text('点击底栏中间的「＋」，或到「发现」里看看').fontSize(12).fontColor(this.tc('#AAAAAA')).margin({ top: 8 })
+          Text('点击底栏中间的「＋」，或到「发现」里看看').fontSize(12).fontColor(this.tc('#666666')).margin({ top: 8 })
         }
         .width('100%')
         .height('100%')
@@ -4737,16 +4700,16 @@ struct Index {
 
       if (item.linkTitle !== '') {
         Text('链接：' + item.linkTitle)
-          .fontSize(12).fontColor(this.tc('#0A59F7')).margin({ top: 6 }).width('100%')
+          .fontSize(12).fontColor(this.accentInk()).margin({ top: 6 }).width('100%')
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
 
       Row() {
         Row({ space: 6 }) {
-          this.LineIcon(item.liked ? 'heart_fill' : 'heart', 20, item.liked ? this.tc('#E5484D') : this.tc('#888888'))
+          this.LineIcon(item.liked ? 'heart_fill' : 'heart', 20, item.liked ? this.accentCoralInk() : this.tc('#888888'))
           Text(String(item.likeCount))
             .fontSize(13)
-            .fontColor(item.liked ? this.tc('#E5484D') : this.tc('#888888'))
+            .fontColor(item.liked ? this.accentCoralInk() : this.tc('#888888'))
         }
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
@@ -4927,10 +4890,10 @@ struct Index {
 
               Row() {
                 Row({ space: 6 }) {
-                  this.LineIcon(this.detail.liked ? 'heart_fill' : 'heart', 21, this.detail.liked ? this.tc('#E5484D') : this.tc('#666666'))
+                  this.LineIcon(this.detail.liked ? 'heart_fill' : 'heart', 21, this.detail.liked ? this.accentCoralInk() : this.tc('#666666'))
                   Text(String(this.detail.likeCount))
                     .fontSize(14)
-                    .fontColor(this.detail.liked ? this.tc('#E5484D') : this.tc('#666666'))
+                    .fontColor(this.detail.liked ? this.accentCoralInk() : this.tc('#666666'))
                 }
                 .layoutWeight(1)
                 .justifyContent(FlexAlign.Center)
@@ -4972,7 +4935,7 @@ struct Index {
               } else if (this.detailCommentsError && this.detailComments.length === 0) {
                 Column() {
                   Text('评论加载失败，请检查网络').fontSize(13).fontColor(this.tc('#999999'))
-                  Text('点击重试').fontSize(13).fontColor(this.tc('#0A59F7')).margin({ top: 6 })
+                  Text('点击重试').fontSize(13).fontColor(this.accentInk()).margin({ top: 6 })
                     .onClick(() => {
                       this.detailCommentsError = false;
                       this.reloadComments();
@@ -5005,10 +4968,10 @@ struct Index {
                     // 评论点赞：心形线条图标放在该条评论右侧
                     Row({ space: 4 }) {
                       this.LineIcon(c.liked ? 'heart_fill' : 'heart', 16,
-                        c.liked ? this.tc('#E5484D') : this.tc('#999999'))
+                        c.liked ? this.accentCoralInk() : this.tc('#999999'))
                       if (c.likeCount > 0) {
                         Text(String(c.likeCount)).fontSize(11)
-                          .fontColor(c.liked ? this.tc('#E5484D') : this.tc('#999999'))
+                          .fontColor(c.liked ? this.accentCoralInk() : this.tc('#999999'))
                       }
                     }
                     .margin({ left: 10 })
@@ -5028,7 +4991,7 @@ struct Index {
                 }, (c: CommentUi) => c.id + '_' + c.liked + '_' + c.likeCount)
                 if (this.detailHasMoreComments) {
                   Text(this.commentMoreLoading ? '加载评论中…' : '加载更多评论')
-                    .fontSize(13).fontColor(this.tc('#0A59F7')).padding(8)
+                    .fontSize(13).fontColor(this.accentInk()).padding(8)
                     .opacity(this.commentMoreLoading ? 0.55 : 1)
                     .onClick(() => {
                       this.loadMoreComments();
@@ -5058,7 +5021,7 @@ struct Index {
             Row() {
               Text('回复 @' + this.replyTargetName).fontSize(12).fontColor(this.tc('#888888'))
               Blank()
-              Text('取消回复').fontSize(12).fontColor(this.tc('#0A59F7')).onClick(() => {
+              Text('取消回复').fontSize(12).fontColor(this.accentInk()).onClick(() => {
                 this.replyTargetId = '';
                 this.replyTargetName = '';
               })
@@ -5096,13 +5059,13 @@ struct Index {
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 24 })
-        .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+        .backgroundColor(this.pc('#F7F8F4', '#101B18'))
         .border({ width: { top: 0.5 }, color: this.pc('#E6E8EC', '#2A2A2E') })
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .clip(true)
     // 官方共享元素一镜到底：与来源卡片绑定同一 id，从卡片位置展开到全屏 / 收回原位
     .geometryTransition('post_hero_' + this.detailSourceScope + '_' + this.detail.id)
@@ -5168,7 +5131,7 @@ struct Index {
               .textAlign(TextAlign.Center)
             Text('点击重试')
               .fontSize(12)
-              .fontColor(this.tc('#0A59F7'))
+              .fontColor(this.accentInk())
               .margin({ top: 8 })
               .onClick(() => {
                 this.refreshActiveStoryLikes();
@@ -5185,7 +5148,7 @@ struct Index {
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
-              Text('即刻官方接口只返回点赞数量，不提供点赞用户名单')
+              Text('服务接口只返回点赞数量，不提供点赞用户名单')
                 .fontSize(12)
                 .fontColor(this.tc('#999999'))
                 .textAlign(TextAlign.Center)
@@ -5256,7 +5219,7 @@ struct Index {
               .textAlign(TextAlign.Center)
             Text('点击重试')
               .fontSize(12)
-              .fontColor(this.tc('#0A59F7'))
+              .fontColor(this.accentInk())
               .margin({ top: 8 })
               .onClick(() => {
                 this.loadActiveStoryComments();
@@ -5696,7 +5659,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideYTransition())
     .zIndex(12)
     .onTouch((event: TouchEvent) => {
@@ -5846,12 +5809,12 @@ struct Index {
       }
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 24 })
-      .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+      .backgroundColor(this.pc('#F7F8F4', '#101B18'))
       .border({ width: { top: 0.5 }, color: this.pc('#E6E8EC', '#2A2A2E') })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideYTransition())
   }
   @Builder
@@ -6080,7 +6043,7 @@ struct Index {
             Row() {
               Text('选择圈子').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
               Blank()
-              Text('关闭').fontSize(14).fontColor(this.tc('#0A59F7')).onClick(() => {
+              Text('关闭').fontSize(14).fontColor(this.accentInk()).onClick(() => {
                 this.dismissTopicPicker();
 
               })
@@ -6202,7 +6165,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideYTransition())
   }
 
@@ -6253,7 +6216,7 @@ struct Index {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .margin({ top: 6, bottom: 4 })
       .borderRadius(24)
-      .backgroundColor(this.pc('#FFFFFF', '#000000'))
+      .backgroundColor(this.pc('#F7F8F4', '#101B18'))
 
       Row({ space: 6 }) {
         ForEach(['综合', '动态', '用户', '圈子'], (label: string, index: number) => {
@@ -6383,7 +6346,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .padding({ top: 10 })
-    .backgroundColor(this.pc('#FFFFFF', '#000000'))
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.tabTransition())
   }
 
@@ -6478,7 +6441,7 @@ struct Index {
 
       if (this.discoverLoading && this.discoverPosts.length === 0) {
         Column() {
-          LoadingProgress().width(32).height(32)
+          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
           Text('正在逛动态广场…').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 8 })
         }
         .width('100%')
@@ -6487,7 +6450,7 @@ struct Index {
       } else if (this.discoverError !== '' && this.discoverPosts.length === 0) {
         Column() {
           Text(this.discoverError).fontSize(13).fontColor(this.tc('#D93025'))
-          Text('点击重试').fontSize(13).fontColor(this.tc('#0A59F7')).margin({ top: 8 }).onClick(() => {
+          Text('点击重试').fontSize(13).fontColor(this.accentInk()).margin({ top: 8 }).onClick(() => {
             this.loadDiscover(true);
           })
         }
@@ -6497,8 +6460,9 @@ struct Index {
         .padding(24)
       } else if (this.discoverPosts.length === 0) {
         Column() {
+          BranchBirds({ dark: this.darkNow() })
           Text('还没有发现内容').fontSize(14).fontColor(this.tc('#888888'))
-          Text('点右上角「换一批」再逛逛').fontSize(12).fontColor(this.tc('#AAAAAA')).margin({ top: 8 })
+          Text('点右上角「换一批」再逛逛').fontSize(12).fontColor(this.tc('#666666')).margin({ top: 8 })
         }
         .width('100%')
         .layoutWeight(1)
@@ -6606,7 +6570,7 @@ struct Index {
 
       if (this.topicLoading && this.topicPosts.length === 0) {
         Column() {
-          LoadingProgress().width(32).height(32)
+          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
           Text('正在加载话题动态…').fontSize(12).fontColor(this.tc('#888888')).margin({ top: 8 })
         }
         .width('100%')
@@ -6615,7 +6579,7 @@ struct Index {
       } else if (this.topicError !== '' && this.topicPosts.length === 0) {
         Column() {
           Text(this.topicError).fontSize(13).fontColor(this.tc('#D93025'))
-          Text('点击重试').fontSize(13).fontColor(this.tc('#0A59F7')).margin({ top: 8 }).onClick(() => {
+          Text('点击重试').fontSize(13).fontColor(this.accentInk()).margin({ top: 8 }).onClick(() => {
             this.loadTopic(true);
           })
         }
@@ -6625,6 +6589,7 @@ struct Index {
         .padding(24)
       } else if (this.topicPosts.length === 0) {
         Column() {
+          BranchBirds({ dark: this.darkNow() })
           Text('这个话题下还没有动态').fontSize(14).fontColor(this.tc('#888888'))
         }
         .width('100%')
@@ -6670,7 +6635,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .alignItems(HorizontalAlign.Center)
     .transition(this.slideXTransition())
   }
@@ -6693,7 +6658,7 @@ struct Index {
       Text(title)
         .fontSize(14)
         .fontWeight(this.noticeCategory === key ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.noticeCategory === key ? this.tc('#111111') : this.tc('#888888'))
+        .fontColor(this.noticeCategory === key ? this.accentInk() : this.tc('#888888'))
         .maxLines(1)
       Row()
         .width(22)
@@ -6729,7 +6694,7 @@ struct Index {
 
       if (this.noticesLoading && this.notices.length === 0) {
         Column() {
-          LoadingProgress().width(28).height(28)
+          BranchBirds({ moving: this.animEnabled, dark: this.darkNow() })
           Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 8 })
         }
         .width('100%')
@@ -6739,7 +6704,7 @@ struct Index {
       } else if (this.noticesError !== '' && this.notices.length === 0) {
         Column() {
           Text(this.noticesError).fontSize(13).fontColor(this.tc('#D93025'))
-          Text('点击重试').fontSize(13).fontColor(this.tc('#0A59F7')).margin({ top: 8 }).onClick(() => {
+          Text('点击重试').fontSize(13).fontColor(this.accentInk()).margin({ top: 8 }).onClick(() => {
             this.loadNotifications(true);
           })
         }
@@ -6749,13 +6714,14 @@ struct Index {
         .padding(24)
       } else if (this.filteredNotices().length === 0) {
         Column() {
+          BranchBirds({ dark: this.darkNow() })
           Text(this.noticeEmptyText())
             .fontSize(13)
             .fontColor(this.tc('#999999'))
           if (this.noticesHasMore) {
             Text(this.noticesLoading ? '加载中…' : '加载更多')
               .fontSize(13)
-              .fontColor(this.tc('#0A59F7'))
+              .fontColor(this.accentInk())
               .margin({ top: 10 })
               .onClick(() => {
                 if (!this.noticesLoading) {
@@ -6892,7 +6858,7 @@ struct Index {
   SettingsView() {
     Column() {
       Row() {
-        Text('← 返回').fontSize(15).fontColor(this.tc('#0A59F7')).onClick(() => {
+        Text('← 返回').fontSize(15).fontColor(this.accentInk()).onClick(() => {
           this.handleScreenBack();
         })
         Text('设置').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ left: 12 })
@@ -6958,27 +6924,8 @@ struct Index {
           // 主题配色
           Column() {
             Text('主题配色').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
-            Text('青绿取自应用图标，珊瑚橙点缀；活力黄为原版亮黄配色').fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 4 })
-            Row({ space: 8 }) {
-              Text('青绿')
-                .fontSize(13)
-                .fontWeight(this.accentStyle === 'teal' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.accentStyle === 'teal' ? this.onAccent() : this.tc('#666666'))
-                .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
-                .backgroundColor(this.accentStyle === 'teal' ? this.accentBg() : this.pc('#F0F0F2', '#2C2C2E'))
-                .onClick(() => { this.applyAccent('teal'); })
-              Text('活力黄')
-                .fontSize(13)
-                .fontWeight(this.accentStyle === 'yellow' ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.accentStyle === 'yellow' ? this.onAccent() : this.tc('#666666'))
-                .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
-                .backgroundColor(this.accentStyle === 'yellow' ? this.accentBg() : this.pc('#F0F0F2', '#2C2C2E'))
-                .onClick(() => { this.applyAccent('yellow'); })
-            }
-            .width('100%')
-            .margin({ top: 12 })
-            Text(this.accentStyle === 'yellow' ? '当前：活力黄 · 亮黄按钮与深色文字，保留旧版视觉' : '当前：青绿 · 按钮、选中态与开关跟随青绿主色')
-              .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 8 })
+            AccentPicker({ current: this.accentStyle, dark: this.darkNow(),
+              onPick: (key: string) => { this.applyAccent(key); } })
           }
           .width('100%').padding(14).margin({ top: 10 })
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
@@ -7050,18 +6997,25 @@ struct Index {
             Row() {
               Text('重置为默认设置').fontSize(14).fontColor(this.tc('#111111'))
               Blank()
-              Text('恢复').fontSize(13).fontColor(this.tc('#0A59F7'))
+              Text('恢复').fontSize(13).fontColor(this.accentInk())
             }
             .width('100%')
             .padding({ top: 4, bottom: 10 })
             .onClick(() => {
               this.resetSettings();
             })
-            Text('默认：跟随系统 · 青绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
+            Text('默认：跟随系统 · 森林绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('汐页 v1.2.1 · 非官方 HarmonyOS 第三方客户端，仅供学习研究；接口来自网页版，可能随官方更新失效。')
-              .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
+            Row({ space: 12 }) {
+              Image($r('app.media.icon')).width(48).height(48).borderRadius(14)
+              Column({ space: 4 }) {
+                Text('枝间  v1.3.0').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                Text('在枝间，听见彼此。').fontSize(12).fontColor(this.accentInk())
+              }.alignItems(HorizontalAlign.Start)
+            }.width('100%').margin({ top: 12 })
+            Text('独立开发的 HarmonyOS 客户端，与即刻官方无关。仅供学习研究，服务接口变更可能影响使用。')
+              .fontSize(12).lineHeight(19).fontColor(this.tc('#666666')).width('100%').margin({ top: 10 })
           }
           .width('100%').padding(14).margin({ top: 10 })
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
@@ -7095,7 +7049,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideXTransition())
   }
 
@@ -7157,7 +7111,7 @@ struct Index {
           Text(this.userError).fontSize(13).fontColor(this.tc('#D93025')).textAlign(TextAlign.Center)
           Text('点击重试')
             .fontSize(13)
-            .fontColor(this.tc('#0A59F7'))
+            .fontColor(this.accentInk())
             .margin({ top: 10 })
             .onClick(() => {
               this.openUser(this.userProfile.username, this.userProfile.screenName);
@@ -7303,7 +7257,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#FFFFFF', '#000000'))
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideXTransition())
   }
 
@@ -7347,7 +7301,7 @@ struct Index {
           Text(this.userListError).fontSize(13).fontColor(this.tc('#D93025')).textAlign(TextAlign.Center)
           Text('点击重试')
             .fontSize(13)
-            .fontColor(this.tc('#0A59F7'))
+            .fontColor(this.accentInk())
             .margin({ top: 10 })
             .onClick(() => {
               this.loadUserList(true);
@@ -7359,6 +7313,7 @@ struct Index {
         .padding(24)
       } else if (this.userListUsers.length === 0) {
         Column() {
+          BranchBirds({ dark: this.darkNow() })
           Text(this.userListKind === 'following' ? '还没有关注任何人' : '还没有粉丝')
             .fontSize(13)
             .fontColor(this.tc('#999999'))
@@ -7436,7 +7391,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#FFFFFF', '#000000'))
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideXTransition())
   }
 
@@ -7484,7 +7439,7 @@ struct Index {
           Text(this.visitorError).fontSize(13).fontColor(this.tc('#D93025')).textAlign(TextAlign.Center)
           Text('点击重试')
             .fontSize(13)
-            .fontColor(this.tc('#0A59F7'))
+            .fontColor(this.accentInk())
             .margin({ top: 10 })
             .onClick(() => {
               this.visitorReqSeq = this.visitorReqSeq + 1;
@@ -7558,7 +7513,7 @@ struct Index {
                 .margin({ left: 10 })
                 Text('查看主页')
                   .fontSize(12)
-                  .fontColor(this.tc('#0A59F7'))
+                  .fontColor(this.accentInk())
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(14)
                   .backgroundColor(this.pc('#EAF2FF', '#1E2A3D'))
@@ -7627,7 +7582,7 @@ struct Index {
               }, (rec: VisitorRecordUi) => 'visitor_' + rec.id + '_' + rec.username)
             }
 
-            Text('今日人数和最近访客来自即刻。本机仅在最近访客变化时记录，时间表示本机发现时间，实际访问时间未知。')
+            Text('今日人数和最近访客由服务端提供。本机仅在最近访客变化时记录，时间表示本机发现时间，实际访问时间未知。')
               .fontSize(11)
               .lineHeight(17)
               .fontColor(this.tc('#AAAAAA'))
@@ -7647,7 +7602,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pc('#FFFFFF', '#000000'))
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .transition(this.slideXTransition())
   }
 
@@ -7672,7 +7627,7 @@ struct Index {
                   Text(this.displayHandle(this.profile.username, this.profile.id))
                     .fontSize(12).fontColor(this.tc('#999999')).margin({ top: 2 })
                 } else {
-                  Text('即刻号暂未设置')
+                  Text('未设置个人账号标识')
                     .fontSize(12).fontColor(this.tc('#999999')).margin({ top: 2 })
                 }
               }
@@ -7701,12 +7656,12 @@ struct Index {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.eye'))
                   .fontSize(18)
-                  .fontColor([this.visitorIconColor()])
+                  .fontColor([this.accentInk()])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(this.visitorIconBg())
+              .backgroundColor(this.accentSoftBg())
               Column() {
                 Text('主页访客').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
                 Text(this.visitSummaryText()).fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })

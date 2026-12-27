@@ -1,8 +1,24 @@
-# 汐页（Xiye）
+# 枝间 · Zhijian
 
-原项目名 jikémon / JikeHarmony，现以「汐页」作为独立应用名称；**非官方 HarmonyOS NEXT 第三方客户端**，纯 ArkTS / ArkUI 编写。
+<img src="AppScope/resources/base/media/app_icon.png" width="104" alt="枝间的双鸟图标">
 
-> 版本更新日志：[CHANGELOG.md](CHANGELOG.md) · [GitHub Releases](https://github.com/jiaxuanrushi/jikemon/releases)
+**在枝间，听见彼此。**
+
+枝间是用 ArkTS 和 ArkUI 编写的 HarmonyOS NEXT 第三方客户端。你可以浏览关注动态与圈子，查看好友状态，搜索感兴趣的内容，发布图文和参与讨论。
+
+[版本记录](CHANGELOG.md) · [下载最新 HAP](https://github.com/jiaxuanrushi/zhijian-harmony/releases/latest)
+
+| 项目 | 当前版本 |
+| --- | --- |
+| 应用名称 | 枝间 |
+| 包名 | `com.jiaxuanrushi.zhijian` |
+| 版本 | `1.3.0` · `1003000` |
+| 平台 | HarmonyOS NEXT · API 26 |
+| 调试包 | `Zhijian-v1.3.0-api26-unsigned.hap` |
+
+> **首次使用**　包名已更换，系统会把枝间作为独立应用安装。旧应用的登录状态、草稿与设置不会自动迁移。请在移除旧应用前自行保留需要的内容。
+>
+> **安装说明**　Release 提供经过 API 26 模拟器验证的未签名调试包。真机需要先签名。后续升级请沿用上述包名与相同签名身份。
 
 > ⚠️ 本项目是个人学习研究项目，与即刻官方（上海若友网络科技有限公司）无任何关系。
 > 接口来自网页版的公开逆向成果（`api.ruguoapp.com`），随时可能随官方改动失效；
@@ -10,16 +26,12 @@
 
 ---
 
-## 更新日志 · v1.2.1
+## 更新日志 · v1.3.0
 
-- **主题配色**：默认主色改为与图标一致的青绿（`#2CC4BD`），珊瑚橙（`#FA815D`）用于状态环与通知预览点缀；按钮、底栏指示条、发布按钮、选中态、开关、话题与置顶文字同步适配。
-- **活力黄可切换**：设置新增「主题配色」，可在「青绿」与「活力黄」之间自由切换并持久化；活力黄保留 v1.2.0 原亮黄/深灰配色。恢复默认设置会回到青绿。
-- **版本**：`versionName` / `versionCode` 升级为 `1.2.1` / `1002001`，设置页关于信息同步更新。
-
-## 更新日志 · v1.2.0
-
-- **品牌焕新**：应用名称由「jikémon」更名为「汐页」，应用图标替换为白底青绿潮汐双弧线与珊瑚橙圆点，启动页背景改为纯白；登录页、关于页、预览页与系统应用描述同步更新。
-- **包名与版本**：`bundleName` 改为 `com.jiaxuanrushi.xiye`，`versionName` / `versionCode` 升级为 `1.2.0` / `1002000`，`vendor` 改为 `jiaxuanrushi`；`oh-package.json5` 描述与 `run-emulator.ps1` 同步更新，模拟器脚本改用 `hdc install -r`。本版本已包含 v1.1.1 的详情串图、返回和账号缓存隔离修复。
+- 全新双鸟图标、登录页、启动页与关于页。主色为森林绿，通知使用珊瑚橙提示。
+- 在「我 → 设置 → 主题配色」选择森林绿、落日橙、雾霾蓝或黑白。主题支持浅色与深色模式。
+- 双鸟插画标记空列表与加载状态。关闭页面动画后，小鸟保持静止。
+- 改进登录方式切换的布局，保留多层返回、搜索分类、图片手势和按账号保存草稿等功能。
 
 ## 更新日志 · v1.1.1
 
@@ -79,7 +91,7 @@ eplyToCommentId）。
 | 模块 | 功能 | 对应接口 |
 | --- | --- | --- |
 | 登录 | 扫码登录（生成二维码、轮询确认）与手机号验证码登录（发送验证码 60s 倒计时、登录后保存 token）、401 自动刷新 | `POST /sessions.create`、`GET /sessions.wait_for_confirmation`、`POST /1.0/users/getSmsCode`、`POST /1.0/users/mixLoginWithPhone`、`POST /app_auth_tokens.refresh` |
-| 状态（Story） | 关注页顶部居中显示**关注人状态玻璃条**：圆形头像 + 下方 ID（「我的状态」入口带头像与黄色加号），关注的人按最近更新时间倒序排列；同一用户多条状态时在头像后方叠出两层彩色圆环呈现**堆叠状态**；点击头像时整块头部玻璃面板用官方 `geometryTransition` 原位放大为状态界面（模糊度沿用头部玻璃），返回时缩回原位；顶部保留全部好友头像可随时切换；同一用户多条按最新在前显示分段进度条，5 秒自动切换、点左右半屏切换，点 ✕ 或系统返回收回原位；自动调 `/1.0/stories/read` 标记已读；自己的「我的状态」打开系统图库选图，预览页可填 140 字文字，发布时取七牛上传凭证 → multipart 直传七牛 → 调 `stories/add` 发布 | `GET /1.0/stories/followingFeed`、`GET /1.0/stories/listUserStories?username=`、`POST /1.0/stories/read`、`POST /1.0/stories/add`、`GET https://upload.ruguoapp.com/token?bucket=jike&uploadType=PIC`、`POST https://upload.qiniup.com` |
+| 状态（Story） | 关注页顶部居中显示**关注人状态玻璃条**：圆形头像 + 下方 ID（「我的状态」入口带头像与主题色加号），关注的人按最近更新时间倒序排列；同一用户多条状态时在头像后方叠出两层彩色圆环呈现**堆叠状态**；点击头像时整块头部玻璃面板用官方 `geometryTransition` 原位放大为状态界面（模糊度沿用头部玻璃），返回时缩回原位；顶部保留全部好友头像可随时切换；同一用户多条按最新在前显示分段进度条，5 秒自动切换、点左右半屏切换，点 ✕ 或系统返回收回原位；自动调 `/1.0/stories/read` 标记已读；自己的「我的状态」打开系统图库选图，预览页可填 140 字文字，发布时取七牛上传凭证 → multipart 直传七牛 → 调 `stories/add` 发布 | `GET /1.0/stories/followingFeed`、`GET /1.0/stories/listUserStories?username=`、`POST /1.0/stories/read`、`POST /1.0/stories/add`、`GET https://upload.ruguoapp.com/token?bucket=jike&uploadType=PIC`、`POST https://upload.qiniup.com` |
 | 关注 | 关注动态流、上滑加载更多；**页面内刷新按钮已移除**，单击底栏「关注」返回顶部并刷新首页（刷新/加载更多失败保留已有内容并提示，分页按 id 去重） | `POST /1.0/personalUpdate/followingUpdates` |
 | 详情 | 单条动态详情；顶部只保留独立圆形返回玻璃块（已移除「动态详情」标题板块）；以覆盖层打开并保活主界面，返回时回到来源 Tab 与原滚动位置；写评论输入框与发送按钮固定在最下方并适配键盘缩放（`KeyboardAvoidMode.RESIZE`），评论区紧跟动态卡片，Scroll 顶对齐避免短内容中部留白；转发图标可点开转发二级界面 | `GET /1.0/originalPosts/get?id=` |
 | 话题 | 动态卡片、详情页中的 `#话题` 以及「发现」页随机话题 chips 都可点击进入话题页；独立圆形返回按钮 + 话题名玻璃标题条 +「最新动态」；只看该话题最新的相关动态，上滑自动分页加载（按 `lastId` 续页、按 id 去重）；从关注/发现进入话题返回原列表，从话题点开动态返回话题，从动态点话题再返回详情 | `POST /1.0/topics/tabs/square/feed` |
@@ -89,11 +101,11 @@ eplyToCommentId）。
 | 发帖 | 底栏「＋」打开发布页，支持文字、最多 9 张图片和圈子选择。草稿保留文字和所选圈子，不保留图片。 | `POST /1.0/originalPosts/create` |
 | 发现 | 底栏原「搜索」改为「发现」：调用动态广场推荐流，过滤掉公告类内容后由客户端随机洗牌，展示来自不同圈子/板块的随机内容；顶部展示随机话题 chips（可点进话题页），右上角「换一批」重新获取并洗牌，上滑分页加载；数据即时同步点赞状态 | `POST /1.0/recommendFeed/list` |
 | 搜索 | 从发现页顶部进入，按综合、动态、用户和圈子切换。综合结果缺少圈子时另行补查。 | `POST /1.0/search/integrate`、`POST /1.0/users/topics/search` |
-| 通知 | 消息页精简为「点赞」「提到你」两个分类切换：点赞归入赞了动态/评论；评论、回复、提到归入「提到你」；关注/打招呼等不再混入。去掉顶部「通知」标题和「刷新」按钮，消息改为扁平行 + 细横线分隔（无卡片/圆角板块）；**点赞消息下方展示被点赞动态的缩略图 + 部分文字**（`referenceItem.referenceImageUrl` 作缩略图，无图动态用黄色引号占位块 + 最多两行文字截断）；**评论 / 回复 / 提到等「提到你」消息也增加相关动态预览**（`referenceItem.content` 显示原动态正文，评论/提及类接口通常不返回缩略图，使用引号占位块，并在预览上方标「原动态」）；保留触发者头像/昵称、中文动作、评论内容、多用户「等 N 人」与上滑加载更多；切到通知 Tab 时静默刷新并保留已有数据直到新数据返回 | `POST /1.0/notifications/list`、`GET /1.0/notifications/unread` |
-| 我的 | 查看本人资料（头像、昵称、@即刻号、简介、关注/粉丝/动态数）、「我的动态」首屏加载 20 条，触底继续分页。缺少可靠总数时显示「—」，列表旁单独注明已加载条数。访客页标明本机记录时间；**置顶动态**（接口 `pinned.personalUpdate === true`）在卡片时间左侧显示黄色「置顶」小胶囊，详情页作者行同样显示；`usernameSet=false` 或 username 是 UUID/纯数字等原始 ID 时不展示原始号码，显示「即刻号暂未设置」 | `GET /1.0/users/profile?username=`、`POST /1.0/personalUpdate/single` |
-| 设置 | 深浅色模式（跟随系统/浅色/深色）、玻璃强度（清透/标准/浓厚）、页面切换动画开关、重置默认设置、**退出登录**（带确认弹窗）、关于；入口在「我」页右上角，设置项用 `preferences('jike_settings')` 持久化，重启后仍生效 | 无（本地设置，`@kit.ArkData` preferences） |
+| 通知 | 消息页精简为「点赞」「提到你」两个分类切换：点赞归入赞了动态/评论；评论、回复、提到归入「提到你」；关注/打招呼等不再混入。去掉顶部「通知」标题和「刷新」按钮，消息改为扁平行 + 细横线分隔（无卡片/圆角板块）；**点赞消息下方展示被点赞动态的缩略图 + 部分文字**（`referenceItem.referenceImageUrl` 作缩略图，无图动态用引号占位块 + 最多两行文字截断）；**评论 / 回复 / 提到等「提到你」消息也增加相关动态预览**（`referenceItem.content` 显示原动态正文，评论/提及类接口通常不返回缩略图，使用引号占位块，并在预览上方标「原动态」）；保留触发者头像/昵称、中文动作、评论内容、多用户「等 N 人」与上滑加载更多；切到通知 Tab 时静默刷新并保留已有数据直到新数据返回 | `POST /1.0/notifications/list`、`GET /1.0/notifications/unread` |
+| 我的 | 查看本人资料（头像、昵称、@即刻号、简介、关注/粉丝/动态数）、「我的动态」首屏加载 20 条，触底继续分页。缺少可靠总数时显示「—」，列表旁单独注明已加载条数。访客页标明本机记录时间；**置顶动态**（接口 `pinned.personalUpdate === true`）在卡片时间左侧显示主题色「置顶」小胶囊，详情页作者行同样显示；`usernameSet=false` 或 username 是 UUID/纯数字等原始 ID 时不展示原始号码，显示「未设置个人账号标识」 | `GET /1.0/users/profile?username=`、`POST /1.0/personalUpdate/single` |
+| 设置 | 主题配色、深浅色模式（跟随系统/浅色/深色）、玻璃强度（清透/标准/浓厚）、页面切换动画开关、重置默认设置、**退出登录**（带确认弹窗）、关于；入口在「我」页右上角，设置项用 `preferences('jike_settings')` 持久化，重启后仍生效 | 无（本地设置，`@kit.ArkData` preferences） |
 | 图片预览 | 点开缩略图后左右滑动切图，双击或双指缩放，放大后单指拖动。原比例下可下滑关闭，也可点击或用系统返回关闭。 | ArkUI `Swiper`、组合手势与缩放动画 |
-| 视觉 | 关注页顶部为可随滚动收起的好友状态栏，底部为悬浮导航栏与黄色发布按钮。支持明暗主题、玻璃强度与过渡动画设置。 | `uiMaterial.ImmersiveMaterial`、`backgroundEffect`、`geometryTransition` |
+| 视觉 | 关注页顶部为可随滚动收起的好友状态栏，底部为悬浮导航栏与主题色发布按钮。支持明暗主题、玻璃强度与过渡动画设置。 | `uiMaterial.ImmersiveMaterial`、`backgroundEffect`、`geometryTransition` |
 
 `JikeApi` 里还预留了这些未接到界面上的方法，方便继续扩展：
 
@@ -151,10 +163,10 @@ x-jike-access-token: <登录后拿到的 access token>
 ## 四、工程结构
 
 ```
-JikeHarmony/
+zhijian-harmony/
 ├── AppScope/
-│   ├── app.json5                    # 包名 com.jiaxuanrushi.xiye（可自行修改）
-│   └── resources/base/              # 应用名称「汐页」、图标
+│   ├── app.json5                    # 包名 com.jiaxuanrushi.zhijian（升级时保持不变）
+│   └── resources/base/              # 应用名称「枝间」、图标
 ├── build-profile.json5              # API 26（compatibleSdkVersion/targetSdkVersion = "26.0.0"），Stage 模型
 ├── hvigorfile.ts / hvigor/          # hvigor 构建配置
 ├── oh-package.json5
@@ -177,19 +189,19 @@ JikeHarmony/
 
 ## 五、编译、签名与预览
 
-> v1.1.1 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
+> v1.3.0 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
 
 ### 1. 编译
 
 1. 安装 **DevEco Studio 26.0.1 或更新版本**（自带 HarmonyOS SDK API 26；本项目在 DevEco Studio 26.0.1 / API 26 上构建通过）。
-2. `File → Open` 选择 `JikeHarmony` 目录，等待 Sync 完成。
+2. `File → Open` 选择 `zhijian-harmony` 目录，等待 Sync 完成。
 3. 命令行构建（已验证，未配置签名时会输出 unsigned HAP）：
 
 ```powershell
 $env:DEVECO_SDK_HOME = "D:\DevEco Studio\sdk"
 $env:JAVA_HOME = "D:\DevEco Studio\jbr"
 $env:PATH = "D:\DevEco Studio\tools\node;D:\DevEco Studio\tools\ohpm\bin;D:\DevEco Studio\tools\hvigor\bin;$env:PATH"
-cd JikeHarmony
+cd zhijian-harmony
 hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
 ```
 
@@ -212,101 +224,22 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 
 1. 在 DevEco Studio 左侧项目树中打开 `entry/src/main/ets/pages/Preview.ets`。
 2. 点击编辑器右侧的「预览器 / Previewer」标签（没有的话：`View → Tool Windows → Previewer`）。
-3. 等编译完成后即可看到界面：关注流（两张示例动态卡片已换成 AI 生成的头像和配图；底栏中间黄色圆形「＋」按钮打开发动态（顶部品牌栏已去掉））→ 点卡片进入「详情」示例（可点赞）→ 点图片可全屏放大（双指缩放/拖动/点空白或 ✕ 关闭）→ 底部 Tab 切换「搜索」「通知」「我」（注意：Preview.ets 是早期演示页，底栏仍显示旧「搜索」，最新「发现 / 话题 / 通知分类」以正式入口 Index.ets 为准）；「我」页资料下方带两条「我的动态」演示卡片，右上角「设置」可体验深浅色模式、玻璃强度三档、切换动画开关与「退出登录」（退出登录已从「我」页移到设置页，预览页点击只弹演示提示）；「发动态」可打开模拟发布页（可输入文字、点发布，演示用不会真的发送）。
+3. 等编译完成后即可看到界面：关注流（两张示例动态卡片已换成 AI 生成的头像和配图；底栏中间主题色圆形「＋」按钮打开发动态（顶部品牌栏已去掉））→ 点卡片进入「详情」示例（可点赞）→ 点图片可全屏放大（双指缩放/拖动/点空白或 ✕ 关闭）→ 底部 Tab 切换「搜索」「通知」「我」（注意：Preview.ets 是早期演示页，底栏仍显示旧「搜索」，最新「发现 / 话题 / 通知分类」以正式入口 Index.ets 为准）；「我」页资料下方带两条「我的动态」演示卡片，右上角「设置」可体验深浅色模式、玻璃强度三档、切换动画开关与「退出登录」（退出登录已从「我」页移到设置页，预览页点击只弹演示提示）；「发动态」可打开模拟发布页（可输入文字、点发布，演示用不会真的发送）。
 4. 每个示例块都对应正式页面 `pages/Index.ets` 的样式，方便先看效果、再决定要不要签名跑真机。
 
 > 说明：正式入口 `pages/Index` 启动时会先进入登录页，其二维码是本地 `Web` 组件；Previewer 对 Web 组件支持有限，可能显示空白，所以看界面请用 `Preview.ets`（它同样带上了最新玻璃/悬浮栏效果）。
 
-### 4. 视觉、设置与动效
+### 4. 视觉与交互
 
-**页面骨架**：顶部品牌胶囊栏已去掉；关注页顶部是**悬浮玻璃胶囊头部 FeedHeader**：宽 36%、高 68vp、圆角 26vp、左边距 5%、上边距 10vp，靠左悬浮铺在首页内容之上；内部左侧「关注」24fp 粗体 + 副标题「看看即友们的新鲜事」11fp，不再放刷新按钮（改为单击底栏「关注」回顶并刷新）；玻璃用与底栏同一套 `backgroundEffect(this.bottomGlassEffect())`（标准 radius 36 / saturation 1.9 / 低透明度 tint）以及同款渐变高光、1.5vp 描边和投影；列表首项用 86vp 透明占位（68 + 10 + 8 间隔），初始首卡位于悬浮板块下方，滚动时卡片从悬浮胶囊下方穿过、内容在胶囊内被强模糊成色块；头部 `HitTestMode.None` 不拦截列表手势。底部悬浮 Tab 栏共 5 格：首页（关注）/ 放大镜（发现）/ 黄色圆形发布按钮 / 铃铛（通知）/ 人物（我）；普通 Tab 每项是「线条图标 + 文字」，选中项图标与文字加深、下方黄色短横线渐显；中间发布按钮为 46vp 黄色圆形（#FFD60A）+ 居中黑色加号（sys.symbol.plus，Bold，24vp），带淡黄色柔光阴影，点击打开发动态页；参数统一为栏宽 90%、高 60、圆角 30、底部留 16，Tab 图标 22、文字 11、图标与文字间距 3、下划线 16×2.5。 **首页信息流全屏化**：关注流 `List` 不再用底部 padding 给底栏让位（那样会把内容裁剪在底栏上方），改为 `contentEndOffset(104)`，列表延伸到屏幕底部，卡片与图片可以滚动到悬浮底栏下方、透过半透明玻璃显示；预览页对应用内容末尾 104vp 占位实现同样效果。
-
-**图标**：改用系统 Symbol 矢量图标 `SymbolGlyph(('sys.symbol.xxx'))`（`Glyph(icon, size, color)` 统一 `fontSize` + `fontColor([color])` + `fontWeight(FontWeight.Medium)`，线宽适中、任意字号都清晰）：心形 `heart` / 点赞后 `heart_fill`、评论 `message`、转发 `arrowshape_turn_up_right`、底栏 `house / magnifyingglass / bell / person`；颜色跟随主题（`tc()`），点赞后心形与数字用红色 `#E5484D`（深色 `#FF6B6B`）。卡片上的「赞 / 评论 / 转发」动作行占满整行、三等分居中排布（每项 `layoutWeight(1)`）：关注流卡片图标 20 + 数字 13、间距 6、上边距 12；我的动态卡片图标 19 + 数字 12；详情页三等分图标 21/20/20、数字 14/14/13。`Index.ets` 的卡片心形会调 `toggleLikeItem` 同步更新关注流、搜索、我的动态和详情里的同一条动态，预览页用本地状态直接变红，不联网。
-
-**背景（纯白/纯黑）**：去掉 `AmbientBackdrop` 及所有光斑装饰，根容器直接 `backgroundColor`：浅色模式纯白 `#FFFFFF`，深色模式纯黑 `#000000`。
-
-**玻璃（官方沉浸光感 + 三档强度）**：接入 HarmonyOS 26（API 26）「沉浸光感」系统材质，并按厚度分档，可在设置里切换：
-
-- **应用级开启**：`entry/src/main/module.json5` 中 metadata `{"name": "ohos.arkui.UIMaterial.state", "value": "enable"}`。
-- **清透**：顶部栏/面板 `ImmersiveStyle.THIN`；底栏 `backgroundEffect` radius 24、saturation 1.9、浅色玻璃色 `#26FFFFFF`（深色 `#33000000`）；卡片浅色 `#59FFFFFF`、深色 `#591C1C1E` + 渐变高光。
-- **标准（默认）**：顶部栏/面板 `REGULAR`（`#2EFFFFFF` / `#2E000000`）；底栏 `backgroundEffect` radius 36、saturation 1.9、浅色玻璃色 `#26FFFFFF`（深色 `#33000000`），底层图片只呈现模糊后的色块、文字不可读，底栏图标与文字保持清晰；卡片浅色 `#73FFFFFF` / 深色 `#731C1C1E` + 渐变高光。
-- **浓厚**：顶部栏/面板 `THICK`（`#4DFFFFFF` / `#4D000000`）；底栏 `backgroundEffect` radius 56、saturation 1.9、浅色玻璃色 `#26FFFFFF`（深色 `#33000000`），模糊最强、磨砂更重；卡片浅色 `#99FFFFFF` / 深色 `#991C1C1E` + 渐变高光。
-- 说明：DevEco 预览器通常不渲染官方「沉浸光感」系统材质（`isImmersiveMaterialSupported()` 为 false 或降级），预览时走 fallback 玻璃，并强化了玻璃质感：卡片/悬浮栏/面板统一叠加 `linearGradient` 高光渐变（浅色顶部亮白 `#F2FFFFFF` → 中部半透 → 底部冷调半透明 `#B3E4E9F1`；深色顶部 `#E62E2E32` → 底部 `#99141416`），配 1.5vp 纯白描边（深色 `#40FFFFFF`/`#59FFFFFF`）与蓝灰柔和投影（`cardShadow(): #26101828`，半径 20–32）；背景改为纯白后不再用光斑衬托，玻璃感改由「半透明渐变 + 高光描边 + 柔和蓝灰阴影 + 模糊」体现。真机 API 26 有系统材质时渐变自动切为透明，不干扰 `systemMaterial`。
-- 深色模式下：`cardBlur()` 返回 `BlurStyle.NONE`，不再使用会发白的系统磨砂材质，卡片/面板用深色半透明底 + 深色渐变 + 描边（避免黑底浅灰色块）；悬浮栏/面板用黑色薄透 tint，描边为 `#40FFFFFF`。
-- **系统栏联动**：切换主题时调用 `ApplicationContext.setColorMode` 同步应用深浅色，并通过 `window.setWindowSystemBarProperties` 设置状态栏/导航栏底色与图标色；全屏看图时状态栏临时切换为黑底白字，关闭后恢复。
-- **构建提示（已清零警告）**：`build-profile.json5` 的 `compatibleSdkVersion` / `targetSdkVersion` 已改为 `"26.0.0"`，API 26 的 `uiMaterial` / `ImmersiveStyle` / `ImmersiveMaterial` / `systemMaterial` 不再报兼容性警告；页面的 `promptAction.showToast`、`getContext`、`animateTo` 分别换成 `getUIContext().getPromptAction().showToast`、`getUIContext().getHostContext()`、`getUIContext().animateTo`，吐司提示统一走 `toast()` 并包 try/catch，`JikeApi` 的 preferences 读写也包了 try/catch，`List` 补齐 width/height，`Preview.ets` 移除未使用的 `glassPanel`。当前 `hvigorw assembleHap` 输出 0 个 ArkTS 警告。
-
-**深浅色模式（深色模式无浅色色块、文字全白系）**：`themeMode` 取 `system / light / dark`。`darkNow()` 计算当前是否深色；`tc(light)` 把浅色文字色映射为深色对应色（`#111111 → #FFFFFF`、`#333333 → #F2F2F7`、`#666666 → #D1D1D6`、`#888888 → #C7C7CC`、`#999999 → #AEAEB2`、`#0A59F7 → #6EA8FF` 等），`pc(light, dark)` 用于背景/输入框/占位图等；所有 `Text` 都显式设置了 `fontColor`，不再依赖默认黑色字体。`accentBg()` / `onAccent()` 控制强调色块：浅色模式是亮黄 `#FFD60A` + `#111111` 字；深色模式改为深灰块 `#48484A` + 白字（发动态 / 发布 / 发送 / 搜索按钮、头像、选中的选项、开关）；例外是底栏中间的发布按钮：按用户要求始终为亮黄 #FFD60A + 黑色加号，深浅色一致，避免深色界面出现亮黄或浅色块。选择「跟随系统」时用 `resourceManager.getConfigurationSync().colorMode === resourceManager.ColorMode.DARK` 读取系统设置（随下次启动生效）。 另：`cardBlur()` 在深色模式返回 `NONE`，避免系统浅色磨砂造成浅灰卡片；系统状态栏/底部手势条通过 `setColorMode` + `setWindowSystemBarProperties` 跟随深浅色，全屏图片查看时临时变黑。
-
-**设置页**：入口在「我」页右上角「设置」，可调：
-- 深浅色模式：跟随系统 / 浅色 / 深色
-- 玻璃强度：清透 / 标准 / 浓厚
-- 页面切换动画：开关（关闭后所有 `TransitionEffect` 退化为 `IDENTITY`，Tab 指示条动画时长归 0）
-- 重置为默认设置、**退出登录**（已从「我」页移到设置页底部，红色文字按钮）、关于（v0.1.0）
-
-正式入口的设置改为在 `Index.ets` 启动时通过 `preferences('jike_settings')` 显式读取（`loadSettings`），每次修改立即 `put + flush` 持久化；解决 `PersistentStorage` 重启后未恢复的问题。`Preview.ets` 的设置只做本地演示、不保存。
-
-**动态卡片**：卡片上不再放「详情 ›」文字按钮，整张卡片（包括空白区域）都可点击进入详情；`Index.ets` 的 `PostCard`（关注流、搜索、我的动态共用）以及 `Preview.ets` 里的关注流 / 我的动态 / 搜索演示卡片都已改为整卡点击。
-
-**图片放大转场（缩略图 → 全屏 → 缩回原位）**：不再使用 `geometryTransition`（之前打开/关闭时缩略图与大图同时存在导致重叠），改为**手动测量 + 单图变换动画**：
-
-- 点击缩略图时从 `ClickEvent.target.area` 读取缩略图在页面中的 `globalPosition` 与宽高（`openFromThumb`），结合根容器 `onAreaChange` 记录页面尺寸与原点，算出起始缩放 `scale = 缩略图宽 / 页面宽` 和起始 `position`（`viewerX/viewerY = 缩略图中心 - 页面中心`）。
-- 打开：先设置 `previewOpen = true` 并让全屏 Image 以起始 `position + scale` 渲染一帧（此时缩略图因 `previewOpen` 被隐藏，不会同时出现两张图），30ms 后 `animateTo(320ms, FastOutSlowIn)` 把 `scale → 1`、`position → (0,0)`、`backdropAlpha → 1`，看起来就是从缩略图位置放大到全屏。
-- 关闭：`animateTo(280ms)` 把唯一的大图缩回 `targetTransform(previewKey)` 的缩略图位置/尺寸，`backdropAlpha → 0`；动画 `onFinish` 时才把 `previewOpen` 置回 `false`、恢复缩略图并重置缩放/位移，因此整个缩回过程中不会出现原图与缩略图重叠。
-- 缩略图图片加了 `onTouch` 的 `stopPropagation`，点图放大时不会顺带触发整卡点击进入详情；缩略图外层仍保留同尺寸 `Stack` 占位，隐藏时卡片不重排。
-- 查看器支持双指缩放（1–4 倍）与放大后单指拖动；`Index.ets` 与 `Preview.ets` 实现一致。
-**稳定性与体验修复（本轮全面检查）**：
-
-- **系统返回键/手势**：新增页面级 `onBackPress()`：全屏看图 → 关闭查看器；详情/发动态/设置 → 返回上一层（发动态有草稿先确认）；主界面非关注 Tab → 回到关注 Tab；不再一按返回就退回桌面。
-- **点赞体验**：动态点赞改为乐观更新 + 同一动态互斥 + 失败仅回滚点赞字段；评论点赞按评论 id 更新/回滚，避免列表刷新或并发翻页时回滚错评论。
-- **竞态与重复**：详情请求带序号，切换动态后旧详情/旧评论晚返回不会覆盖新页面；搜索以最后一次请求为准；动态流/通知翻页按 id 去重；评论加载更多防重复并显示加载中。
-- **失败不清空**：已有动态/通知时刷新或加载更多失败只弹 toast，不再用错误页顶掉已有内容；点赞、评论、通知等操作失败均给出明确原因。
-- **Token 续期**：401 刷新改为 single-flight，多个并发请求只发一次 refresh；refresh token 失效时提示「登录已失效，请到「我 → 设置」退出登录后重新登录」。
-- **设置持久化与即时反馈**：改用 `preferences('jike_settings')` 读写；修复设置页选中胶囊高亮不会随点击更新的问题（内联响应式样式）；重置默认设置会同步恢复主题、玻璃与动画。
-- **深色模式与系统栏**：深色模式关闭浅色系统磨砂避免卡片发灰；同步应用级 colorMode，状态栏/底部导航栏跟随深浅色；全屏看图时临时切换为黑底白字。
-- **输入体验**：发动态/评论/搜索提交后自动失焦收起键盘；发动态表单用 `Scroll` 包裹且内容顶对齐，键盘弹起不遮挡；发动态支持 2000 字计数与放弃确认。
-- **通知真实数据解析 + 精简分类**：兼容 `actionItem.users/actionItem.content`，动作从枚举映射成中文，显示触发者头像/昵称、评论内容与「等 N 人」，日期统一压缩为 `YYYY-MM-DD` 避免挤压动作文案；消息页只保留「点赞」「提到你」两个分类并改为横线分隔的扁平列表，顶部标题与刷新按钮已移除，切到通知 Tab 时静默刷新；通知列表同样延伸到悬浮底栏下方。
-- **退出登录**：设置页退出登录增加二次确认；退出时清空列表、取消/重置各 loading 与互斥集合，避免旧账号状态残留。
-
-**最新一轮（关注人状态 Story / 官方挤开动画）**：
-
-- **入口与布局**：在首页悬浮「关注」玻璃胶囊右侧新增等高的**状态玻璃条**（宽 52%、高 68vp、左边距 43%、上边距 10vp、圆角 26vp），复用同一套 `bottomGlassEffect()` / 渐变高光 / 1.5vp 描边 / 投影，内部横向 `Scroll` 放圆形头像与下方 ID：首项「我的状态」使用自己头像 + 黄色加号徽标，点击调用系统 `PhotoViewPicker` 选图；后面为关注人的状态，按**最近更新时间倒序**排列（`followingFeed` 返回有状态的人，再逐用户 `listUserStories` 取得图片与 `createdAt` 后客户端排序）。
-- **堆叠状态**：同一用户有多条状态（`group.stories.length > 1`）时，在主头像彩色渐变环后方再叠两层略微旋转/错位的圆环（橙 `#FF9F0A` / 粉 `#FF4D8D`），形成可展开的堆叠视觉；单条状态显示单层黄橙粉渐变环。
-- **官方展开/收回动画**：头像项与全屏 `StoryViewer` 根节点绑定同一 `geometryTransition('story_hero_' + userId)`；点击时 `getUIContext().animateTo({ duration: 520, curve: Curve.FastOutSlowIn }, ...)` 同时完成：① 全屏查看层从头像位置展开；② 左侧「关注」胶囊 `translate(-180vp)` + 轻微缩小 + 淡出，形成被状态**挤开**的效果；③ 状态条向右下轻退缩小淡出。关闭时同组状态反向恢复，全屏层缩回原头像位置。全屏层外包一层普通 `Stack` 并 `onTouch stopPropagation`，避免 `geometryTransition` 根节点点击穿透到底层信息流（实测修复）。
-- **查看体验**：全屏黑色背景 + `ImageFit.Contain` 原图；顶部多段进度条、作者头像/ID/相对时间、圆形 ✕ 关闭按钮；中间左右半屏点击切换上一条/下一条；每条默认 5 秒自动切换，最后一条结束自动关闭；打开与切换时调用 `/1.0/stories/read` 标记已读；状态文字取自 `textLabels[0]` 显示在底部半透明圆角条；进入/退出时状态栏同步切黑底白字/恢复主题色；记录 `onBackPress` 优先关闭 Story。
-- **发布自己的状态**：选图后进入 `StoryComposeView` 预览（黑底 `Contain` 预览区、最大 140 字可选文字、独立玻璃胶囊「取消」与黄色胶囊「发布状态」）；发布调用 `JikeApi.uploadStoryImage(uri)`：从 `upload.ruguoapp.com/token?bucket=jike&uploadType=PIC` 取 `uptoken` → 读取所选图片字节 → 以标准 multipart 表单（字段 `token` + `file`）上传 `upload.qiniup.com` 取回 `key` → `POST /1.0/stories/add`（`pictureKey`、`isPrivate:false`、`textLabels`、`silentMentionUserIds:[]`）。上传实现改为 `http.request` + `ArrayBuffer` multipart，避免 `request.uploadFile` 的 syscap 警告（当前构建已恢复 0 个 ArkTS 警告）；未在真实账号上执行公开发布测试，只验证了上传凭证/七牛上传响应链路与发布界面交互。
-- **接口与模型**：`Models.ets` 新增 `ApiStoryPicture` / `ApiStory` / `StoryUi` / `StoryGroupUi`，`ApiUser` 补 `storyStatus`；`Normalize.ets` 新增 `toStoryUi`（照片优先 `picUrl`，回退 `middlePicUrl/smallPicUrl/thumbnailUrl`）与 `toStoryGroupUi`（按 `createdAt` 最新在前排序并生成相对时间）；`JikeApi.ets` 新增 `getFollowingStories`、`getUserStories`、`markStoryRead`、`createStory`、`getUploadToken`、`uploadStoryImage`。
-
-**最新一轮（动态预览 / 置顶标识 / 悬浮玻璃头 / 转发页 / 详情 / 发动态）**：
-
-- **评论/提及等消息增加相关动态预览**：`NoticeView` 的预览块条件由 `n.isLike` 扩展为 `n.isLike || n.isMention`；评论、回复、在问题下提到你等消息在评论正文下方显示「原动态」小标签 + 预览块（缩略图或黄色引号占位块 + 最多两行原动态正文截断，空正文回退「图片动态 / 原动态暂不可见」）；点赞消息保持无标签直接显示预览。
-- **主页置顶动态标识**：`Models.ets` 新增 `ApiPostPinned { personalUpdate?: boolean }`，`ApiPost` 补 `pinned`，`PostUi` 新增 `pinned: boolean`；`Normalize.toPostUi` 在 `post.pinned.personalUpdate === true` 时置真，`emptyPostUi/copyPost` 同步字段；`PostCard` 与 `DetailView` 在时间左侧渲染黄色「置顶」圆角小胶囊（`#FFF4CC` / 深色 `#3A3320`，文字 `#8A6D00`）。实测「我」页第一条置顶动态（个人更新 pinned 为 true）正确显示「置顶」，普通动态不显示。
-- **首页悬浮玻璃头部**：按最新要求将首页「关注」头部改为**悬浮板块**：宽 36%、高 68vp、圆角 26vp、左边距 5%、上边距 10vp，靠左叠在首页内容之上，尺寸适中（按用户标注的红框收窄，不再放大）；背景使用与底栏完全一致的 `bottomGlassEffect()`（清透/标准/浓厚 radius 24/36/56、saturation 1.9/1.35、低透明度玻璃 tint），并加同款 `linearGradient` 高光、1.5vp 描边与柔和投影；标题 24fp + 副标题 11fp。`FeedView` 改为 `Stack`：`List` 全屏化，首项 86vp 透明占位；头部和外层容器 `HitTestMode.None` 让触摸透传给列表；滚动后卡片图片从悬浮胶囊下方穿过，胶囊内只透出模糊色块、文字不可读；已移除上一版的整宽玻璃带与过渡条。
-- **转发二级界面**：`RepostView` 去掉顶部标题/返回板块；内容顺序改为**原动态内容预览在最上方，配文输入框紧挨着放在原动态下方**（输入框高度 140、2000 字计数），底部仅保留「取消 / 转发」两个按钮；`onBackPress` 与取消按钮都走 `cancelRepost`（有配文弹「放弃转发？」确认），不再出现返回与取消重复；覆盖层保留来源页面，键盘弹起时通过 `KeyboardAvoidMode.RESIZE` 让底部按钮停在键盘上方。发送仍走 `JikeApi.repostPost`（`/1.0/reposts/add`），成功后本地转发数 +1 并通过 `syncFeedPost` 同步。
-- **详情与发动态（上一轮）**：详情页顶部只保留独立圆形返回按钮（已删「动态详情」标题条），写评论输入框和发送按钮固定在底部并随键盘上移，评论区紧跟动态卡片；发动态页删「发布动态」标题，取消按钮为独立玻璃胶囊块，发布按钮右侧独立黄色胶囊；首页点赞消息预览和点赞/提到你分类保持上一轮实现。
-**上一轮新增（发现 / 话题 / 通知精简）**：
-
-- **底栏「搜索」改为「发现」**：`switchTab(1)` 首次进入调用 `JikeApi.getRecommendFeed`（`POST /1.0/recommendFeed/list`，`limit=30`），解析时复用 `parseFeedPage` 自动过滤公告等非动态项；客户端用 Fisher–Yates 随机洗牌，并把每条动态的圈子/话题抽出来随机取最多 12 个作为顶部话题 chips（横向滚动，可点击进入话题页）；右上角「换一批」重新拉取并洗牌，换一批时话题 chips 同步重排；上滑按 `loadMoreKey` 分页加载并去重、保持已展示的 chips 稳定；点赞状态通过 `syncFeedPost` 与关注流/我的/详情/话题同步。
-- **话题页**：`openTopic(topicId, topicName)` + `TopicView`；调用 `JikeApi.getTopicFeed`（`POST /1.0/topics/tabs/square/feed`，body `{ topicId, limit, loadMoreKey }`），每页 20 条，上滑按 `lastId` 续页；按 id 去重、请求序号防竞态；卡片样式复用 `PostCard(item, 'topic')`。入口覆盖卡片 `#话题` 文案、详情页 `#话题` 文案以及发现页随机 chips；`onTouch` 拦截话题点击避免触发整卡进详情。返回逻辑：从关注/发现打开话题 → 返回原主界面（滚动位置保留）；从话题打开动态 → 详情展开在话题层上方（话题页保活），返回一镜到底回到话题原卡片；从动态点话题 → 话题滑入，返回回到原动态详情。
-- **通知页分类与扁平化**：`NoticeUi` 新增 `isLike` / `isMention`（`Normalize.toNoticeUi` 按 `LIKE`→点赞，`COMMENT/REPLY/MENTION` 或「评论/回复/提到」→提到你，关注/打招呼/转发不混入）；`NoticeView` 顶部只保留「点赞 / 提到你」两个文字 Tab（选中项黄色下划线），不再有「通知」标题、未读数字和「刷新」按钮，也不再用卡片/圆角/阴影板块，改为头像+文字扁平行与 `Divider` 细横线分隔；`List` 关闭滚动条；进入通知 Tab 自动静默刷新（有旧数据时先保留再替换）。
-
-**上一轮体验更新**：
-
-- **我的动态全部展示**：`loadMyPosts` 自动翻页拉取全部动态并按 id 去重；「我」页改为 `List + LazyForEach`（`MyPostsDataSource`），即使有 193 条历史动态也只创建可视区域附近卡片，解决一次渲染全部卡片导致的卡顿/无响应；资料区动态数显示全部条数。
-- **底栏模糊（只留色块）**：底栏改用官方 `backgroundEffect`（radius 按 清透 24 / 标准 36 / 浓厚 56 可调，saturation 1.9，低透明度 `#26FFFFFF` / 深色 `#33000000`），把底栏下方图片真实模糊成色块，同时底层文字完全不可读；保留高光描边与投影。
-- **6–9 张图片一行 3 张**：关注流 / 搜索 / 我的动态的 `PostCard` 及详情页主图网格，当图片数为 6–9 张时切换为 3 列方形网格（每张 `width('32%')` + `aspectRatio(1)` + 2% 间距），铺满卡片宽度；其余数量保持原布局。
-- **详情官方一镜到底（从哪来回哪去）**：使用 ArkUI 官方 `geometryTransition` 共享元素转场 + `animateTo`：列表 `PostCard` 根节点与 `DetailView` 根容器绑定同一 `post_hero_<id>`；打开详情时源卡片由等高占位替换（`onAreaChange` 缓存卡片高度，列表不跳动），详情根容器从卡片位置与尺寸展开到全屏；返回时反向收回原卡片位置并恢复列表。主界面全程保活，来源 Tab 与滚动位置不变；详情顶部为独立圆形返回玻璃块 + 独立「动态详情」玻璃条，内容 `Scroll` 顶对齐无中部留白。
-- **点击底栏「关注」刷新**：移除首页头部刷新按钮；`switchTab(0)` 时 `feedScroller.scrollToIndex(0, ...)` 回到顶部并 `loadFeed(true)` 刷新首页，从其他 Tab 切回关注时同样自动刷新。
-
-**页面切换动效**（都在 `Index.ets` 与 `Preview.ets` 中同步实现，且可一键关闭）：
-
-- **登录 ↔ 主界面 ↔ 详情 ↔ 发动态 ↔ 设置**：登录页/主界面淡入淡出 + 0.96/0.97 缩放；详情/设置从右侧滑入滑出；发动态从底部滑入滑出；统一 380ms、`Curve.FastOutSlowIn`。
-- **底部 Tab 切换**：Tab 内容放在 `Stack` 中重叠过渡，旧页 320ms 淡出、新页淡入并从下方 18vp 上滑；Tab 下划线用 `opacity + scaleX` 过渡（240ms）。
-- **底栏发布按钮**：位于底栏正中，黄色圆形 + 黑色加号，不参与 Tab 选中态。
+- `pages/Brand.ets` 提供四组深浅色方案、配色切换组件和双鸟插画。正式页与演示页共用主题配置。
+- 森林绿使用 `#146B58` 作为主色，暖白色 `#F7F8F4` 作为背景，深色模式的强调色为薄荷绿 `#ADE4CB`。通知圆点和状态环使用珊瑚橙 `#FF805F`。
+- 关注页的好友状态栏随阅读滚动收起。底部导航保留半透明效果，发布按钮跟随主题切换，未读通知在铃铛旁显示圆点。
+- 正式页会在本机保存主题、明暗模式、玻璃强度和动效开关。演示页不保存设置。
+- 在模拟器上验证时，请分别检查桌面图标、扫码与手机号登录布局、搜索、主题切换、系统返回和多图预览。未签名调试包不包含任何测试账号。
 
 ### 常见问题
 
-- **应用名 / 包名**：当前为「汐页」/ `com.jiaxuanrushi.xiye`。对外发布前请确认包名、签名、软件著作权与应用市场信息一致；不要使用即刻官方的名称、图标或包名 `com.ruguoapp.jike`。
+- **应用名 / 包名**：当前为「枝间」/ `com.jiaxuanrushi.zhijian`。对外发布前请确认包名、签名、软件著作权与应用市场信息一致；不要使用即刻官方的名称、图标或包名 `com.ruguoapp.jike`。
 - **二维码扫了没反应**：确认二维码是 2 分钟内生成的；过期后点「重新生成二维码」。
 - **登录后接口 401**：点「我」→ 右上角「设置」→「退出登录」重新扫码；如果 refresh token 已失效，只能重新登录。
 - **头像和配图哪来的**：`entry/src/main/resources/base/media/` 里有 8 张 AI 生成的演示素材（`avatar_design`、`avatar_xiaobei`、`avatar_me`、`post_reading`、`post_sunset`、`design_ui_1`、`design_ui_2`、`design_detail`），供 `Preview.ets` 的演示卡片使用；正式入口 `Index.ets` 的动态卡片 / 详情 / 搜索用户 / 我的资料优先显示接口返回的 `avatarUrl`，没有头像时回退为首字母圆底。
@@ -315,7 +248,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 
 ## 六、已知限制
 
-1. **没有官方推送**：项目没有接入 Push Kit；通知页已去掉手动刷新按钮，改为每次切到「通知」Tab 时静默刷新，上滑加载更多；未读数仍会随之更新但界面不再显示未读数字；点赞/评论/提及消息预览的正文与缩略图来自通知接口的 `referenceItem`（点赞类可能带 `referenceImageUrl`，评论/提及类通常只有正文、无缩略图，统一用黄色引号占位块代替缩略图）。
+1. **没有官方推送**：项目没有接入 Push Kit；通知页已去掉手动刷新按钮，改为每次切到「通知」Tab 时静默刷新，上滑加载更多；未读数仍会随之更新但界面不再显示未读数字；点赞/评论/提及消息预览的正文与缩略图来自通知接口的 `referenceItem`（点赞类可能带 `referenceImageUrl`，评论/提及类通常只有正文、无缩略图，统一用引号占位块代替缩略图）。
 2. **媒体和草稿**　普通动态和状态支持选图。评论、转发配文仍限文字。草稿不会保存待发图片，重新打开发布页后需要重新选图。
 3. **数据范围**　支持通过发现页搜索及访问用户主页。用户分类仅筛选综合接口本次返回的数据。访客接口提供今日计数和最近一位访客，本机记录不能反映完整访问历史或实际来访时间。
 4. **接口稳定性**：即刻没有官方开放平台，所有接口均为逆向，字段或路径可能改动；已有接口 404 的先例。

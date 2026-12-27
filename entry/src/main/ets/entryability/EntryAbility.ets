@@ -3,7 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 
-const TAG: string = 'JikeHarmony';
+const TAG: string = 'Zhijian';
 const DOMAIN: number = 0x0000;
 
 export default class EntryAbility extends UIAbility {

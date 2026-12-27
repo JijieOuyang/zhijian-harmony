@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "汐页：非官方 HarmonyOS 第三方客户端，仅供学习研究"
+      "value": "枝间：非官方 HarmonyOS 第三方客户端，仅供学习研究"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "汐页（非官方）"
+      "value": "枝间（非官方）"
     },
     {
       "name": "EntryAbility_label",
-      "value": "汐页"
+      "value": "枝间"
     }
   ]
 }

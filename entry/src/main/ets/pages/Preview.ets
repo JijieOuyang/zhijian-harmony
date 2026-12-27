@@ -9,6 +9,7 @@
  *       + 悬浮顶栏 / 悬浮底栏 + 卡片厚模糊玻璃；低版本回退为白底 + BlurStyle.COMPONENT_THICK。
  * 动效：页面切换（登录/主界面/详情/发动态）转场、Tab 切换淡入上滑、Tab 指示条过渡。
  */
+import { AccentPicker, paletteFor } from './Brand';
 import { uiMaterial } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -66,7 +67,7 @@ struct PreviewPage {
 
   // 设置（预览页用本地状态演示交互；正式 App 在 EntryAbility 里持久化）
   @State themeMode: string = 'system'; // system / light / dark
-  @State accentStyle: string = 'teal'; // teal 青绿 / yellow 活力黄
+  @State accentStyle: string = 'forest';
   @State glassLevel: number = 1;       // 0 清透 / 1 标准 / 2 浓厚
   @State animEnabled: boolean = true;
   @State systemDark: boolean = false;
@@ -98,7 +99,7 @@ struct PreviewPage {
 
   private tc(light: string): string {
     if (!this.darkNow()) {
-      return light;
+      return light === '#111111' ? '#172D28' : light;
     }
     if (light === '#111111') { return '#FFFFFF'; }
     if (light === '#333333') { return '#F2F2F7'; }
@@ -117,51 +118,22 @@ struct PreviewPage {
     return this.darkNow() ? dark : light;
   }
 
-  private isYellowAccent(): boolean {
-    return this.accentStyle === 'yellow';
-  }
-
-  // 强调色块：青绿方案取自图标青绿 #2CC4BD；活力黄方案保留原亮黄/深灰配色
   private accentBg(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#48484A' : '#FFD60A';
-    }
-    return this.darkNow() ? '#20B2AA' : '#2CC4BD';
+    const palette = paletteFor(this.accentStyle);
+    return this.darkNow() ? palette.dark : palette.light;
   }
 
   private onAccent(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#FFFFFF' : '#111111';
-    }
-    return this.darkNow() ? '#041C1A' : '#06211F';
+    return this.darkNow() ? '#142320' : '#FFFFFF';
   }
 
   private accentInk(): string {
-    if (this.isYellowAccent()) {
-      return this.darkNow() ? '#E5C543' : '#8A6D00';
-    }
-    return this.darkNow() ? '#7DE3DA' : '#0B6E68';
+    return this.accentBg();
   }
 
   private accentShadow(): string {
-    if (this.isYellowAccent()) {
-      return '#40FFD60A';
-    }
-    return this.darkNow() ? '#3320B2AA' : '#402CC4BD';
+    return '#35' + this.accentBg().slice(1);
   }
-
-  private composeBg(): string {
-    return this.isYellowAccent() ? '#FFD60A' : this.accentBg();
-  }
-
-  private composeFg(): string {
-    return this.isYellowAccent() ? '#111111' : this.onAccent();
-  }
-
-  private composeShadow(): string {
-    return this.isYellowAccent() ? '#40FFD60A' : this.accentShadow();
-  }
-
   private cardBg(): string {
     const d: boolean = this.darkNow();
     if (this.glassLevel === 0) { return d ? '#591C1C1E' : '#59FFFFFF'; }
@@ -218,7 +190,7 @@ struct PreviewPage {
 
   private resetSettings(): void {
     this.themeMode = 'system';
-    this.accentStyle = 'teal';
+    this.accentStyle = 'forest';
     this.glassLevel = 1;
     this.animEnabled = true;
     this.initGlass();
@@ -304,7 +276,7 @@ struct PreviewPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkNow() ? '#000000' : '#FFFFFF')
+    .backgroundColor(this.pc('#F7F8F4', '#101B18'))
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.pageWidth = this.areaNumber(newValue.width);
       this.pageHeight = this.areaNumber(newValue.height);
@@ -418,14 +390,14 @@ struct PreviewPage {
     Stack() {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(24)
-        .fontColor([this.composeFg()])
+        .fontColor([this.onAccent()])
         .fontWeight(FontWeight.Bold)
     }
     .width(46)
     .height(46)
     .borderRadius(23)
-    .backgroundColor(this.composeBg())
-    .shadow({ radius: 10, color: this.composeShadow(), offsetY: 3 })
+    .backgroundColor(this.accentBg())
+    .shadow({ radius: 10, color: this.accentShadow(), offsetY: 3 })
     .onClick(() => {
       this.composeText = '';
       this.composeTopicId = '';
@@ -539,7 +511,7 @@ struct PreviewPage {
           Row() {
             this.AvatarImg($r('app.media.avatar_design'), 36)
             Column() {
-              Text('即刻设计组').fontSize(15).fontWeight(FontWeight.Medium)
+              Text('枝间设计组').fontSize(15).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
               Text('#界面设计').fontSize(12).fontColor(this.accentInk()).margin({ top: 2 })
             }
@@ -550,7 +522,7 @@ struct PreviewPage {
           }
           .width('100%')
 
-          Text('如果即刻有一个鸿蒙原生版，你希望它长什么样？这里是非官方第三方客户端的界面预览，用演示数据展示关注流、详情、评论、搜索和通知。')
+          Text('你希望枝间的下一个版本增加什么功能？这里是非官方第三方客户端的界面预览，用演示数据展示关注流、详情、评论、搜索和通知。')
             .fontSize(15).lineHeight(22).margin({ top: 10 }).width('100%')
             .fontColor(this.tc('#111111'))
 
@@ -729,7 +701,7 @@ struct PreviewPage {
       this.composeTopicId = '';
       this.composeOpen = false;
       this.demoTab = 0;
-      this.toast('发布成功（演示模式，不会发到真实即刻）');
+      this.toast('发布成功（演示模式，不会实际发布）');
     }, 600);
   }
 
@@ -737,7 +709,7 @@ struct PreviewPage {
   ComposeDemo() {
     Column() {
       Row() {
-        Text('← 取消').fontSize(15).fontColor(this.tc('#0A59F7')).onClick(() => {
+        Text('← 取消').fontSize(15).fontColor(this.accentInk()).onClick(() => {
           this.composeOpen = false;
         })
         Text('发布动态').fontSize(17).fontWeight(FontWeight.Bold).margin({ left: 12 })
@@ -816,7 +788,7 @@ struct PreviewPage {
   DetailDemo() {
     Column() {
       Row() {
-        Text('← 返回').fontSize(15).fontColor(this.tc('#0A59F7')).onClick(() => {
+        Text('← 返回').fontSize(15).fontColor(this.accentInk()).onClick(() => {
           this.detailOpen = false;
         })
         Text('动态详情').fontSize(17).fontWeight(FontWeight.Bold).margin({ left: 12 })
@@ -847,7 +819,7 @@ struct PreviewPage {
             Row() {
               this.AvatarImg($r('app.media.avatar_design'), 40)
               Column() {
-                Text('即刻设计组').fontSize(16).fontWeight(FontWeight.Medium)
+                Text('枝间设计组').fontSize(16).fontWeight(FontWeight.Medium)
                   .fontColor(this.tc('#111111'))
                 Text('#界面设计').fontSize(12).fontColor(this.accentInk()).margin({ top: 2 })
               }
@@ -858,7 +830,7 @@ struct PreviewPage {
             }
             .width('100%')
 
-            Text('如果即刻有一个鸿蒙原生版，你希望它长什么样？这里是非官方第三方客户端的界面预览，用演示数据展示关注流、详情、评论、搜索和通知。')
+            Text('你希望枝间的下一个版本增加什么功能？这里是非官方第三方客户端的界面预览，用演示数据展示关注流、详情、评论、搜索和通知。')
               .fontSize(16).lineHeight(24).margin({ top: 12 }).width('100%')
               .fontColor(this.tc('#111111'))
 
@@ -961,7 +933,7 @@ struct PreviewPage {
                   Text('2小时前').fontSize(11).fontColor(this.tc('#999999'))
                 }
                 .width('100%')
-                Text('这个黄色很即刻，希望早日用上。').fontSize(14).margin({ top: 4 }).width('100%')
+                Text('这两只小鸟真可爱，喜欢森林绿。').fontSize(14).margin({ top: 4 }).width('100%')
                   .fontColor(this.tc('#111111'))
               }
               .layoutWeight(1)
@@ -1082,13 +1054,13 @@ struct PreviewPage {
           Column() {
             Row() {
               this.AvatarImg($r('app.media.avatar_design'), 32)
-              Text('即刻设计组').fontSize(13).fontWeight(FontWeight.Medium).margin({ left: 8 })
+              Text('枝间设计组').fontSize(13).fontWeight(FontWeight.Medium).margin({ left: 8 })
                 .fontColor(this.tc('#111111'))
               Blank()
               Text('3小时前').fontSize(11).fontColor(this.tc('#999999'))
             }
             .width('100%')
-            Text('如果即刻有一个鸿蒙原生版，你希望它长什么样？').fontSize(14).margin({ top: 6 }).width('100%')
+            Text('你希望枝间的下一个版本增加什么功能？').fontSize(14).margin({ top: 6 }).width('100%')
               .fontColor(this.tc('#111111'))
           }
           .width('100%').padding(12).backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
@@ -1153,7 +1125,7 @@ struct PreviewPage {
         Text('通知').fontSize(14).fontColor(this.tc('#666666'))
         Text('未读 2').fontSize(12).fontColor(this.tc('#E5484D')).margin({ left: 8 })
         Blank()
-        Text('刷新').fontSize(13).fontColor(this.tc('#0A59F7'))
+        Text('刷新').fontSize(13).fontColor(this.accentInk())
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 4, bottom: 4 })
@@ -1169,7 +1141,7 @@ struct PreviewPage {
               Text('2小时前').fontSize(11).fontColor(this.tc('#999999'))
             }
             .width('100%')
-            Text('这个黄色很即刻，希望早日用上。').fontSize(13).fontColor(this.tc('#333333')).margin({ top: 4 }).width('100%')
+            Text('这两只小鸟真可爱，喜欢森林绿。').fontSize(13).fontColor(this.tc('#333333')).margin({ top: 4 }).width('100%')
           }
           .width('100%').padding(12).backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
         .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
@@ -1211,7 +1183,7 @@ struct PreviewPage {
   SettingsDemo() {
     Column() {
       Row() {
-        Text('← 返回').fontSize(15).fontColor(this.tc('#0A59F7')).onClick(() => {
+        Text('← 返回').fontSize(15).fontColor(this.accentInk()).onClick(() => {
           this.settingsOpen = false;
         })
         Text('设置').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ left: 12 })
@@ -1259,13 +1231,8 @@ struct PreviewPage {
           // 主题配色
           Column() {
             Text('主题配色').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
-            Text('青绿取自应用图标，珊瑚橙点缀；活力黄为原版亮黄配色').fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 4 })
-            Row({ space: 8 }) {
-              this.ChoiceChip('青绿', this.accentStyle === 'teal', 'accent', 'teal')
-              this.ChoiceChip('活力黄', this.accentStyle === 'yellow', 'accent', 'yellow')
-            }
-            .width('100%')
-            .margin({ top: 12 })
+            AccentPicker({ current: this.accentStyle, dark: this.darkNow(),
+              onPick: (key: string) => { this.applyAccent(key); } })
           }
           .width('100%').padding(14).margin({ top: 10 })
           .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
@@ -1319,17 +1286,17 @@ struct PreviewPage {
             Row() {
               Text('重置为默认设置').fontSize(14).fontColor(this.tc('#111111'))
               Blank()
-              Text('恢复').fontSize(13).fontColor(this.tc('#0A59F7'))
+              Text('恢复').fontSize(13).fontColor(this.accentInk())
             }
             .width('100%')
             .padding({ top: 4, bottom: 10 })
             .onClick(() => {
               this.resetSettings();
             })
-            Text('默认：跟随系统 · 青绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
+            Text('默认：跟随系统 · 森林绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('汐页 v1.2.1 · 非官方 HarmonyOS 第三方客户端，仅供学习研究。此页为界面预览，设置不会保存。')
+            Text('枝间 v1.3.0 · 本地界面预览，演示设置不会保存。')
               .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
           }
           .width('100%').padding(14).margin({ top: 10 })
@@ -1402,9 +1369,9 @@ struct PreviewPage {
         Row() {
           this.AvatarImg($r('app.media.avatar_me'), 56)
           Column() {
-            Text('即刻用户').fontSize(18).fontWeight(FontWeight.Bold)
+            Text('枝间用户').fontSize(18).fontWeight(FontWeight.Bold)
               .fontColor(this.tc('#111111'))
-            Text('@jike_user').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 2 })
+            Text('@branch_reader').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 2 })
           }
           .alignItems(HorizontalAlign.Start)
           .margin({ left: 12 })
@@ -1464,7 +1431,7 @@ struct PreviewPage {
           Row() {
             this.AvatarImg($r('app.media.avatar_me'), 32)
             Column() {
-              Text('即刻用户').fontSize(14).fontWeight(FontWeight.Medium)
+              Text('枝间用户').fontSize(14).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
               Text('#读书笔记').fontSize(11).fontColor(this.accentInk()).margin({ top: 2 })
             }
@@ -1544,7 +1511,7 @@ struct PreviewPage {
           Row() {
             this.AvatarImg($r('app.media.avatar_me'), 32)
             Column() {
-              Text('即刻用户').fontSize(14).fontWeight(FontWeight.Medium)
+              Text('枝间用户').fontSize(14).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
               Text('#随手记').fontSize(11).fontColor(this.accentInk()).margin({ top: 2 })
             }
