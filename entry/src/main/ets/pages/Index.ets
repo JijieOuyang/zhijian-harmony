@@ -230,6 +230,7 @@ struct Index {
 
   // 设置项：使用独立 preferences 文件持久化，启动时显式读取，保证重启后仍然生效
   @State themeMode: string = 'system'; // system / light / dark
+  @State accentStyle: string = 'teal'; // teal 青绿 / yellow 活力黄
   @State glassLevel: number = 1;       // 0 清透 / 1 标准 / 2 浓厚
   @State animEnabled: boolean = true;   // 页面切换动画
   @State systemDark: boolean = false;
@@ -429,6 +430,10 @@ struct Index {
       if (themeVal === 'system' || themeVal === 'light' || themeVal === 'dark') {
         this.themeMode = themeVal as string;
       }
+      const accentVal: preferences.ValueType = await this.settingsPrefs.get('accent', 'teal');
+      if (accentVal === 'teal' || accentVal === 'yellow') {
+        this.accentStyle = accentVal as string;
+      }
       const glassVal: preferences.ValueType = await this.settingsPrefs.get('glass', 1);
       if (typeof glassVal === 'number' && (glassVal === 0 || glassVal === 1 || glassVal === 2)) {
         this.glassLevel = glassVal as number;
@@ -557,7 +562,6 @@ struct Index {
     if (light === '#999999') { return '#AEAEB2'; }
     if (light === '#AAAAAA') { return '#98989F'; }
     if (light === '#0A59F7') { return '#6EA8FF'; }
-    if (light === '#8A6D00') { return '#E5C543'; }
     if (light === '#D93025') { return '#FF6B60'; }
     if (light === '#E5484D') { return '#FF6B6B'; }
     return light;
@@ -567,13 +571,104 @@ struct Index {
     return this.darkNow() ? dark : light;
   }
 
-  // 强调色块（按钮、头像、选中的选项）：浅色模式为亮黄 + 深色字；深色模式改为深灰块 + 白色字，避免深色界面出现浅色块
+  private isYellowAccent(): boolean {
+    return this.accentStyle === 'yellow';
+  }
+
+  // 强调色块（按钮、头像、选中的选项）：
+  // 青绿方案取自图标青绿 #2CC4BD，浅色模式亮青绿 + 深色字、深色模式稍沉青绿 + 深色字；
+  // 活力黄方案保留原配色：浅色模式亮黄 #FFD60A + 深色字，深色模式深灰块 #48484A + 白字。
   private accentBg(): string {
-    return this.darkNow() ? '#48484A' : '#FFD60A';
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#48484A' : '#FFD60A';
+    }
+    return this.darkNow() ? '#20B2AA' : '#2CC4BD';
   }
 
   private onAccent(): string {
-    return this.darkNow() ? '#FFFFFF' : '#111111';
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#FFFFFF' : '#111111';
+    }
+    return this.darkNow() ? '#041C1A' : '#06211F';
+  }
+
+  // 话题、置顶等强调文字与浅底色
+  private accentInk(): string {
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#E5C543' : '#8A6D00';
+    }
+    return this.darkNow() ? '#7DE3DA' : '#0B6E68';
+  }
+
+  private accentSoftBg(): string {
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#3A3320' : '#FFF4CC';
+    }
+    return this.darkNow() ? '#143E3A' : '#DFF7F4';
+  }
+
+  // 珊瑚橙点缀色（通知预览、状态环渐变）
+  private accentCoral(): string {
+    return this.isYellowAccent() ? '#FF9F0A' : '#FA815D';
+  }
+
+  private accentCoralInk(): string {
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#E5C543' : '#8A6D00';
+    }
+    return this.darkNow() ? '#FF9E85' : '#B8432B';
+  }
+
+  private accentCoralBg(): string {
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#3A3320' : '#FFF6D6';
+    }
+    return this.darkNow() ? '#3F231C' : '#FFE9E2';
+  }
+
+  private visitorIconBg(): string {
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#3A3320' : '#FFF3C4';
+    }
+    return this.darkNow() ? '#143E3A' : '#DFF7F4';
+  }
+
+  private visitorIconColor(): string {
+    return this.isYellowAccent() ? this.tc('#111111') : this.accentInk();
+  }
+
+  private accentShadow(): string {
+    if (this.isYellowAccent()) {
+      return '#40FFD60A';
+    }
+    return this.darkNow() ? '#3320B2AA' : '#402CC4BD';
+  }
+
+  // 底栏发布按钮：活力黄方案保留旧版「深浅色始终亮黄 + 黑色加号」
+  private composeBg(): string {
+    return this.isYellowAccent() ? '#FFD60A' : this.accentBg();
+  }
+
+  private composeFg(): string {
+    return this.isYellowAccent() ? '#111111' : this.onAccent();
+  }
+
+  private composeShadow(): string {
+    return this.isYellowAccent() ? '#40FFD60A' : this.accentShadow();
+  }
+
+  private accentRingShadow(): string {
+    if (this.isYellowAccent()) {
+      return '#55FFD60A';
+    }
+    return this.darkNow() ? '#5520B2AA' : '#552CC4BD';
+  }
+
+  private storyRingShadow(): string {
+    if (this.darkNow()) {
+      return '#4D000000';
+    }
+    return this.isYellowAccent() ? '#33FF9F0A' : '#33FA815D';
   }
 
   // 卡片外观：正文卡片保持纯色、轻微圆角，不再叠加毛玻璃/渐变/描边，把玻璃质感留给悬浮导航与弹窗
@@ -617,6 +712,11 @@ struct Index {
     this.updateSystemBars();
   }
 
+  private applyAccent(style: string): void {
+    this.accentStyle = style;
+    this.persistSetting('accent', style);
+  }
+
   private applyGlass(level: number): void {
     this.glassLevel = level;
     this.persistSetting('glass', level);
@@ -625,9 +725,11 @@ struct Index {
 
   private resetSettings(): void {
     this.themeMode = 'system';
+    this.accentStyle = 'teal';
     this.glassLevel = 1;
     this.animEnabled = true;
     this.persistSetting('theme', 'system');
+    this.persistSetting('accent', 'teal');
     this.persistSetting('glass', 1);
     this.persistSetting('anim', true);
     this.initGlass();
@@ -3995,7 +4097,7 @@ struct Index {
       Divider()
         .width(16)
         .strokeWidth(2.5)
-        .color('#FFD60A')
+        .color(this.accentBg())
         .margin({ top: 3 })
         .opacity(this.activeTab === index ? 1 : 0)
         .scale({ x: this.activeTab === index ? 1 : 0.3, y: 1 })
@@ -4009,20 +4111,20 @@ struct Index {
     })
   }
 
-  // 底栏中间的发布按钮：黄色圆形 + 黑色加号
+  // 底栏中间的发布按钮：主题强调色圆形 + 对比色加号
   @Builder
   ComposeButton() {
     Stack() {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(24)
-        .fontColor(['#111111'])
+        .fontColor([this.composeFg()])
         .fontWeight(FontWeight.Bold)
     }
     .width(46)
     .height(46)
     .borderRadius(23)
-    .backgroundColor('#FFD60A')
-    .shadow({ radius: 10, color: '#40FFD60A', offsetY: 3 })
+    .backgroundColor(this.composeBg())
+    .shadow({ radius: 10, color: this.composeShadow(), offsetY: 3 })
     .onClick(() => {
       this.openCompose();
     })
@@ -4123,13 +4225,13 @@ struct Index {
         Stack() {
           SymbolGlyph($r('sys.symbol.plus'))
             .fontSize(9)
-            .fontColor(['#111111'])
+            .fontColor([this.onAccent()])
             .fontWeight(FontWeight.Bold)
         }
         .width(16)
         .height(16)
         .borderRadius(8)
-        .backgroundColor('#FFD60A')
+        .backgroundColor(this.accentBg())
         .border({ width: 1.5, color: this.pc('#FFFFFF', '#1C1C1E') })
       }
       .width(41)
@@ -4171,7 +4273,7 @@ struct Index {
             .height(44)
             .borderRadius(22)
             .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-            .border({ width: 1.5, color: '#FF9F0A' })
+            .border({ width: 1.5, color: this.accentCoral() })
             .rotate({ angle: -14 })
             .translate({ x: -4, y: 1 })
             Row() {
@@ -4180,7 +4282,7 @@ struct Index {
             .height(44)
             .borderRadius(22)
             .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-            .border({ width: 1.5, color: '#FF4D8D' })
+            .border({ width: 1.5, color: this.isYellowAccent() ? '#FF4D8D' : '#2CC4BD' })
             .rotate({ angle: 14 })
             .translate({ x: 4, y: 1 })
           }
@@ -4198,9 +4300,11 @@ struct Index {
         .borderRadius(21.5)
         .linearGradient({
           angle: 135,
-          colors: [['#FFD60A', 0.0], ['#FF9F0A', 0.45], ['#FF4D8D', 1.0]]
+          colors: this.isYellowAccent()
+            ? [['#FFD60A', 0.0], ['#FF9F0A', 0.45], ['#FF4D8D', 1.0]]
+            : [['#2CC4BD', 0.0], ['#16A39C', 0.5], ['#FA815D', 1.0]]
         })
-        .shadow({ radius: 10, color: this.darkNow() ? '#4D000000' : '#33FF9F0A', offsetY: 3 })
+        .shadow({ radius: 10, color: this.storyRingShadow(), offsetY: 3 })
         Text(group.authorName === '' ? '即友' : group.authorName)
           .fontSize(9)
           .fontColor(this.tc('#555555'))
@@ -4576,7 +4680,7 @@ struct Index {
           if (item.topicName !== '') {
             Text('#' + item.topicName)
               .fontSize(13)
-              .fontColor(this.tc('#8A6D00'))
+              .fontColor(this.accentInk())
               .margin({ top: 2 })
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -4595,10 +4699,10 @@ struct Index {
           Text('置顶')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.tc('#8A6D00'))
+            .fontColor(this.accentInk())
             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
             .borderRadius(8)
-            .backgroundColor(this.pc('#FFF4CC', '#3A3320'))
+            .backgroundColor(this.accentSoftBg())
             .margin({ right: 6 })
         }
         Text(item.timeText).fontSize(12).fontColor(this.tc('#999999'))
@@ -4746,7 +4850,7 @@ struct Index {
                   if (this.detail.topicName !== '') {
                     Text('#' + this.detail.topicName)
                       .fontSize(12)
-                      .fontColor(this.tc('#8A6D00'))
+                      .fontColor(this.accentInk())
                       .margin({ top: 2 })
                       .onTouch((event: TouchEvent) => {
                         event.stopPropagation();
@@ -4763,10 +4867,10 @@ struct Index {
                   Text('置顶')
                     .fontSize(11)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.tc('#8A6D00'))
+                    .fontColor(this.accentInk())
                     .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                     .borderRadius(8)
-                    .backgroundColor(this.pc('#FFF4CC', '#3A3320'))
+                    .backgroundColor(this.accentSoftBg())
                     .margin({ right: 6 })
                 }
                 Text(this.detail.timeText).fontSize(12).fontColor(this.tc('#999999'))
@@ -5274,9 +5378,9 @@ struct Index {
                   .backgroundColor(this.pc('#FFFFFF', '#2C2C2E'))
                   .border({
                     width: g.userId === this.storyViewerUserId ? 2.5 : 1.5,
-                    color: g.userId === this.storyViewerUserId ? '#FFD60A' : this.pc('#E1E3E8', '#3A3A3C')
+                    color: g.userId === this.storyViewerUserId ? this.accentBg() : this.pc('#E1E3E8', '#3A3A3C')
                   })
-                  .shadow({ radius: g.userId === this.storyViewerUserId ? 8 : 0, color: '#55FFD60A', offsetY: 2 })
+                  .shadow({ radius: g.userId === this.storyViewerUserId ? 8 : 0, color: this.accentRingShadow(), offsetY: 2 })
                   Text(g.authorName === '' ? '即友' : g.authorName)
                     .fontSize(9)
                     .fontWeight(g.userId === this.storyViewerUserId ? FontWeight.Bold : FontWeight.Normal)
@@ -5614,7 +5718,7 @@ struct Index {
                   .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (this.repostTarget.topicName !== '') {
-                  Text('#' + this.repostTarget.topicName).fontSize(12).fontColor(this.tc('#8A6D00')).margin({ top: 2 })
+                  Text('#' + this.repostTarget.topicName).fontSize(12).fontColor(this.accentInk()).margin({ top: 2 })
                 }
               }
               .layoutWeight(1)
@@ -5891,13 +5995,13 @@ struct Index {
                     Text('#' + this.composeTopicName)
                       .fontSize(13)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.tc('#8A6D00'))
+                      .fontColor(this.accentInk())
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .constraintSize({ maxWidth: 180 })
                     Text('✕')
                       .fontSize(11)
-                      .fontColor(this.tc('#8A6D00'))
+                      .fontColor(this.accentInk())
                       .padding({ left: 4 })
                       .onClick(() => {
                         this.clearComposeTopic();
@@ -5905,7 +6009,7 @@ struct Index {
                   }
                   .padding({ left: 12, right: 10, top: 7, bottom: 7 })
                   .borderRadius(16)
-                  .backgroundColor(this.pc('#FFF4CC', '#3A3320'))
+                  .backgroundColor(this.accentSoftBg())
                   .onClick(() => {
                     this.openTopicPicker();
                   })
@@ -6159,8 +6263,8 @@ struct Index {
             .height(34)
             .fontSize(14)
             .fontWeight(this.searchCategory === index ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.searchCategory === index ? '#161616' : this.tc('#555555'))
-            .backgroundColor(this.searchCategory === index ? '#FFD60A' : Color.Transparent)
+            .fontColor(this.searchCategory === index ? this.onAccent() : this.tc('#555555'))
+            .backgroundColor(this.searchCategory === index ? this.accentBg() : Color.Transparent)
             .borderRadius(17)
             .onClick(() => {
               this.searchCategory = index;
@@ -6595,7 +6699,7 @@ struct Index {
         .width(22)
         .height(3)
         .borderRadius(1.5)
-        .backgroundColor('#FFD60A')
+        .backgroundColor(this.accentBg())
         .margin({ top: 5 })
         .opacity(this.noticeCategory === key ? 1 : 0)
     }
@@ -6709,12 +6813,12 @@ struct Index {
                             Text('“')
                               .fontSize(30)
                               .fontWeight(FontWeight.Bold)
-                              .fontColor(this.tc('#8A6D00'))
+                              .fontColor(this.accentCoralInk())
                           }
                           .width(52)
                           .height(52)
                           .borderRadius(8)
-                          .backgroundColor(this.pc('#FFF6D6', '#3A3320'))
+                          .backgroundColor(this.accentCoralBg())
                         }
                         Text(n.targetText !== '' ? n.targetText : (n.targetImageUrl !== '' ? '图片动态' : (n.isLike ? '该动态暂不可见' : '原动态暂不可见')))
                           .fontSize(12)
@@ -6851,6 +6955,37 @@ struct Index {
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
           .alignItems(HorizontalAlign.Start)
 
+          // 主题配色
+          Column() {
+            Text('主题配色').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
+            Text('青绿取自应用图标，珊瑚橙点缀；活力黄为原版亮黄配色').fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 4 })
+            Row({ space: 8 }) {
+              Text('青绿')
+                .fontSize(13)
+                .fontWeight(this.accentStyle === 'teal' ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.accentStyle === 'teal' ? this.onAccent() : this.tc('#666666'))
+                .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
+                .backgroundColor(this.accentStyle === 'teal' ? this.accentBg() : this.pc('#F0F0F2', '#2C2C2E'))
+                .onClick(() => { this.applyAccent('teal'); })
+              Text('活力黄')
+                .fontSize(13)
+                .fontWeight(this.accentStyle === 'yellow' ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.accentStyle === 'yellow' ? this.onAccent() : this.tc('#666666'))
+                .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
+                .backgroundColor(this.accentStyle === 'yellow' ? this.accentBg() : this.pc('#F0F0F2', '#2C2C2E'))
+                .onClick(() => { this.applyAccent('yellow'); })
+            }
+            .width('100%')
+            .margin({ top: 12 })
+            Text(this.accentStyle === 'yellow' ? '当前：活力黄 · 亮黄按钮与深色文字，保留旧版视觉' : '当前：青绿 · 按钮、选中态与开关跟随青绿主色')
+              .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 8 })
+          }
+          .width('100%').padding(14).margin({ top: 10 })
+          .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
+          .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
+          .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
+          .alignItems(HorizontalAlign.Start)
+
           // 玻璃强度
           Column() {
             Text('玻璃强度').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
@@ -6922,10 +7057,10 @@ struct Index {
             .onClick(() => {
               this.resetSettings();
             })
-            Text('默认：跟随系统 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
+            Text('默认：跟随系统 · 青绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('jikémon v1.1.1 · 非官方 HarmonyOS 第三方客户端，仅供学习研究；接口来自网页版，可能随官方更新失效。')
+            Text('汐页 v1.2.1 · 非官方 HarmonyOS 第三方客户端，仅供学习研究；接口来自网页版，可能随官方更新失效。')
               .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
           }
           .width('100%').padding(14).margin({ top: 10 })
@@ -7566,12 +7701,12 @@ struct Index {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.eye'))
                   .fontSize(18)
-                  .fontColor([this.tc('#111111')])
+                  .fontColor([this.visitorIconColor()])
               }
               .width(34)
               .height(34)
               .borderRadius(17)
-              .backgroundColor(this.pc('#FFF3C4', '#3A3320'))
+              .backgroundColor(this.visitorIconBg())
               Column() {
                 Text('主页访客').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
                 Text(this.visitSummaryText()).fontSize(12).fontColor(this.tc('#888888')).margin({ top: 2 })

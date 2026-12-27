@@ -66,6 +66,7 @@ struct PreviewPage {
 
   // 设置（预览页用本地状态演示交互；正式 App 在 EntryAbility 里持久化）
   @State themeMode: string = 'system'; // system / light / dark
+  @State accentStyle: string = 'teal'; // teal 青绿 / yellow 活力黄
   @State glassLevel: number = 1;       // 0 清透 / 1 标准 / 2 浓厚
   @State animEnabled: boolean = true;
   @State systemDark: boolean = false;
@@ -107,7 +108,6 @@ struct PreviewPage {
     if (light === '#999999') { return '#AEAEB2'; }
     if (light === '#AAAAAA') { return '#98989F'; }
     if (light === '#0A59F7') { return '#6EA8FF'; }
-    if (light === '#8A6D00') { return '#E5C543'; }
     if (light === '#D93025') { return '#FF6B60'; }
     if (light === '#E5484D') { return '#FF6B6B'; }
     return light;
@@ -117,13 +117,49 @@ struct PreviewPage {
     return this.darkNow() ? dark : light;
   }
 
-  // 强调色块（按钮、头像、选中的选项）：浅色模式为亮黄 + 深色字；深色模式改为深灰块 + 白色字，避免深色界面出现浅色块
+  private isYellowAccent(): boolean {
+    return this.accentStyle === 'yellow';
+  }
+
+  // 强调色块：青绿方案取自图标青绿 #2CC4BD；活力黄方案保留原亮黄/深灰配色
   private accentBg(): string {
-    return this.darkNow() ? '#48484A' : '#FFD60A';
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#48484A' : '#FFD60A';
+    }
+    return this.darkNow() ? '#20B2AA' : '#2CC4BD';
   }
 
   private onAccent(): string {
-    return this.darkNow() ? '#FFFFFF' : '#111111';
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#FFFFFF' : '#111111';
+    }
+    return this.darkNow() ? '#041C1A' : '#06211F';
+  }
+
+  private accentInk(): string {
+    if (this.isYellowAccent()) {
+      return this.darkNow() ? '#E5C543' : '#8A6D00';
+    }
+    return this.darkNow() ? '#7DE3DA' : '#0B6E68';
+  }
+
+  private accentShadow(): string {
+    if (this.isYellowAccent()) {
+      return '#40FFD60A';
+    }
+    return this.darkNow() ? '#3320B2AA' : '#402CC4BD';
+  }
+
+  private composeBg(): string {
+    return this.isYellowAccent() ? '#FFD60A' : this.accentBg();
+  }
+
+  private composeFg(): string {
+    return this.isYellowAccent() ? '#111111' : this.onAccent();
+  }
+
+  private composeShadow(): string {
+    return this.isYellowAccent() ? '#40FFD60A' : this.accentShadow();
   }
 
   private cardBg(): string {
@@ -171,6 +207,10 @@ struct PreviewPage {
     this.initGlass();
   }
 
+  private applyAccent(style: string): void {
+    this.accentStyle = style;
+  }
+
   private applyGlass(level: number): void {
     this.glassLevel = level;
     this.initGlass();
@@ -178,6 +218,7 @@ struct PreviewPage {
 
   private resetSettings(): void {
     this.themeMode = 'system';
+    this.accentStyle = 'teal';
     this.glassLevel = 1;
     this.animEnabled = true;
     this.initGlass();
@@ -357,7 +398,7 @@ struct PreviewPage {
       Divider()
         .width(16)
         .strokeWidth(2.5)
-        .color('#FFD60A')
+        .color(this.accentBg())
         .margin({ top: 3 })
         .opacity(this.demoTab === index ? 1 : 0)
         .scale({ x: this.demoTab === index ? 1 : 0.3, y: 1 })
@@ -371,20 +412,20 @@ struct PreviewPage {
     })
   }
 
-  // 底栏中间的发布按钮：黄色圆形 + 黑色加号
+  // 底栏中间的发布按钮：主题强调色圆形 + 对比色加号
   @Builder
   ComposeButton() {
     Stack() {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(24)
-        .fontColor(['#111111'])
+        .fontColor([this.composeFg()])
         .fontWeight(FontWeight.Bold)
     }
     .width(46)
     .height(46)
     .borderRadius(23)
-    .backgroundColor('#FFD60A')
-    .shadow({ radius: 10, color: '#40FFD60A', offsetY: 3 })
+    .backgroundColor(this.composeBg())
+    .shadow({ radius: 10, color: this.composeShadow(), offsetY: 3 })
     .onClick(() => {
       this.composeText = '';
       this.composeTopicId = '';
@@ -500,7 +541,7 @@ struct PreviewPage {
             Column() {
               Text('即刻设计组').fontSize(15).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
-              Text('#界面设计').fontSize(12).fontColor(this.tc('#8A6D00')).margin({ top: 2 })
+              Text('#界面设计').fontSize(12).fontColor(this.accentInk()).margin({ top: 2 })
             }
             .alignItems(HorizontalAlign.Start)
             .margin({ left: 8 })
@@ -590,7 +631,7 @@ struct PreviewPage {
             Column() {
               Text('即友小北').fontSize(15).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
-              Text('#今日随手拍').fontSize(12).fontColor(this.tc('#8A6D00')).margin({ top: 2 })
+              Text('#今日随手拍').fontSize(12).fontColor(this.accentInk()).margin({ top: 2 })
             }
             .alignItems(HorizontalAlign.Start)
             .margin({ left: 8 })
@@ -808,7 +849,7 @@ struct PreviewPage {
               Column() {
                 Text('即刻设计组').fontSize(16).fontWeight(FontWeight.Medium)
                   .fontColor(this.tc('#111111'))
-                Text('#界面设计').fontSize(12).fontColor(this.tc('#8A6D00')).margin({ top: 2 })
+                Text('#界面设计').fontSize(12).fontColor(this.accentInk()).margin({ top: 2 })
               }
               .alignItems(HorizontalAlign.Start)
               .margin({ left: 10 })
@@ -1215,6 +1256,24 @@ struct PreviewPage {
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
           .alignItems(HorizontalAlign.Start)
 
+          // 主题配色
+          Column() {
+            Text('主题配色').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
+            Text('青绿取自应用图标，珊瑚橙点缀；活力黄为原版亮黄配色').fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 4 })
+            Row({ space: 8 }) {
+              this.ChoiceChip('青绿', this.accentStyle === 'teal', 'accent', 'teal')
+              this.ChoiceChip('活力黄', this.accentStyle === 'yellow', 'accent', 'yellow')
+            }
+            .width('100%')
+            .margin({ top: 12 })
+          }
+          .width('100%').padding(14).margin({ top: 10 })
+          .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
+        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
+          .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
+          .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
+          .alignItems(HorizontalAlign.Start)
+
           // 玻璃强度
           Column() {
             Text('玻璃强度').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
@@ -1267,10 +1326,10 @@ struct PreviewPage {
             .onClick(() => {
               this.resetSettings();
             })
-            Text('默认：跟随系统 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
+            Text('默认：跟随系统 · 青绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
-            Text('汐页 v1.2.0 · 非官方 HarmonyOS 第三方客户端，仅供学习研究。此页为界面预览，设置不会保存。')
+            Text('汐页 v1.2.1 · 非官方 HarmonyOS 第三方客户端，仅供学习研究。此页为界面预览，设置不会保存。')
               .fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 6 })
           }
           .width('100%').padding(14).margin({ top: 10 })
@@ -1321,6 +1380,8 @@ struct PreviewPage {
       .onClick(() => {
         if (kind === 'theme') {
           this.applyTheme(value);
+        } else if (kind === 'accent') {
+          this.applyAccent(value);
         } else if (kind === 'glass') {
           const level: number = value === '2' ? 2 : (value === '0' ? 0 : 1);
           this.applyGlass(level);
@@ -1405,7 +1466,7 @@ struct PreviewPage {
             Column() {
               Text('即刻用户').fontSize(14).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
-              Text('#读书笔记').fontSize(11).fontColor(this.tc('#8A6D00')).margin({ top: 2 })
+              Text('#读书笔记').fontSize(11).fontColor(this.accentInk()).margin({ top: 2 })
             }
             .alignItems(HorizontalAlign.Start)
             .margin({ left: 8 })
@@ -1485,7 +1546,7 @@ struct PreviewPage {
             Column() {
               Text('即刻用户').fontSize(14).fontWeight(FontWeight.Medium)
                 .fontColor(this.tc('#111111'))
-              Text('#随手记').fontSize(11).fontColor(this.tc('#8A6D00')).margin({ top: 2 })
+              Text('#随手记').fontSize(11).fontColor(this.accentInk()).margin({ top: 2 })
             }
             .alignItems(HorizontalAlign.Start)
             .margin({ left: 8 })
