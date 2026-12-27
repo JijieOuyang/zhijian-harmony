@@ -100,8 +100,13 @@ function copyPost(p: PostUi): PostUi {
     liked: p.liked,
     pinned: p.pinned,
     imageUrls: p.imageUrls,
+    thumbnailUrls: p.thumbnailUrls,
     imageAspects: p.imageAspects,
     linkTitle: p.linkTitle,
+    linkImage: p.linkImage,
+    linkSource: p.linkSource,
+    linkDescription: p.linkDescription,
+    videoUrl: p.videoUrl,
     linkUrl: p.linkUrl,
     targetAuthorName: p.targetAuthorName,
     targetContent: p.targetContent,
@@ -128,10 +133,16 @@ function copyUserUi(u: UserUi): UserUi {
   };
 }
 
-// 关注与个人动态共用懒加载数据源，只创建可见区域及相邻卡片。
+// 关注、发现与个人动态共用懒加载数据源，只创建可见区域及相邻卡片。
 class PostDataSource implements IDataSource {
   private items: PostUi[] = [];
   private listeners: DataChangeListener[] = [];
+  private revisions: Map<string, number> = new Map();
+  private version: number = 0;
+
+  key(id: string): string {
+    return id + '_' + (this.revisions.get(id) ?? 0);
+  }
 
   totalCount(): number {
     return this.items.length;
@@ -156,10 +167,21 @@ class PostDataSource implements IDataSource {
 
   changeItem(index: number, post: PostUi): void {
     this.items[index] = post;
+    this.revisions.set(post.id, ++this.version);
     for (const listener of this.listeners) { listener.onDataChange(index); }
   }
 
   setItems(items: PostUi[]): void {
+    // 仅替换内容有变化的卡片。分页保留对象引用，不序列化旧页。
+    const previous: Map<string, PostUi> = new Map();
+    for (const p of this.items) { previous.set(p.id, p); }
+    const revisions: Map<string, number> = new Map();
+    for (const p of items) {
+      const old = previous.get(p.id);
+      const same = old && (old === p || JSON.stringify(old) === JSON.stringify(p));
+      revisions.set(p.id, same ? (this.revisions.get(p.id) ?? 0) : ++this.version);
+    }
+    this.revisions = revisions;
     this.items = items;
     for (const l of this.listeners) {
       l.onDataReloaded();
@@ -243,6 +265,15 @@ struct Index {
   private commentsSeq: number = 0;
   private commentAnchor: number = 0;
   private jumpRequested: boolean = false;
+  private previewExitTimer: number = -1;
+  @State videoOpen: boolean = false;
+  @State videoSource: string = '';
+  @State videoCover: string = '';
+  @State videoError: string = '';
+  @State videoReady: boolean = false;
+  private videoPage: string = '';
+  private videoRequest: number = 0;
+  private videoTimer: number = -1;
   private previewSequence: number = 0;
   private preferencesReady: Promise<void> | null = null;
   @State recentSearches: string[] = [];
@@ -272,10 +303,10 @@ struct Index {
 
   // 关注动态
   @State feed: PostUi[] = [];
+  private discoverSource: PostDataSource = new PostDataSource();
   private feedSource: PostDataSource = new PostDataSource();
-  private feedRevision: number = 0;
-  private feedOffset: number = 0;
-  private feedRestoreTimer: number = -1;
+  private feedRefreshBusy: boolean = false;
+  private refreshDelay: number = -1;
   @State feedMoreFailed: boolean = false;
   @State feedLoading: boolean = false;
   @State feedError: string = '';
@@ -294,7 +325,6 @@ struct Index {
   @State storyViewerStories: StoryUi[] = [];
   @State storyIndex: number = 0;
   @State storyProgress: number = 0;
-  @State storyImageAlpha: number = 1;
   private storyTimer: number = -1;
   private storyStartTimer: number = -1;
   @State storySheetMode: string = '';
@@ -527,6 +557,10 @@ struct Index {
 
   // 系统返回键/手势：优先关闭预览层，再按页面层级回退，而不是直接退出到桌面
   onBackPress(): boolean {
+    if (this.videoOpen) {
+      this.closeVideo();
+      return true;
+    }
     if (this.previewOpen) {
       this.closePreview();
       return true;
@@ -674,7 +708,11 @@ struct Index {
     return this.darkNow() ? '#00000000' : '#0A101828';
   }
 
+  private readonly emulator: boolean = deviceInfo.productModel.toLowerCase() === 'emulator';
+
   private barBg(): string {
+    // 模拟器使用高不透明度底色，避免滚动时对底层每帧采样模糊。
+    if (this.emulator) { return this.darkNow() ? '#FA1C1C1E' : '#FAF4F6FA'; }
     const d: boolean = this.darkNow();
     if (this.glassLevel === 0) { return d ? '#331C1C1E' : '#33F4F6FA'; }
     if (this.glassLevel === 2) { return d ? '#661C1C1E' : '#66EEF1F6'; }
@@ -767,11 +805,12 @@ struct Index {
 
   private bottomGlassEffect(): BackgroundEffectOptions {
     const dark: boolean = this.darkNow();
-    let radius: number = 36;
+    if (this.emulator) { return { radius: 0, color: this.barBg() }; }
+    let radius: number = 16;
     if (this.glassLevel === 0) {
-      radius = 24;
+      radius = 10;
     } else if (this.glassLevel === 2) {
-      radius = 56;
+      radius = 24;
     }
     return {
       radius: radius,
@@ -782,7 +821,7 @@ struct Index {
   }
 
   private initGlass(): void {
-    if (deviceInfo.sdkApiVersion >= 26 && uiMaterial.isImmersiveMaterialSupported()) {
+    if (!this.emulator && deviceInfo.sdkApiVersion >= 26 && uiMaterial.isImmersiveMaterialSupported()) {
       this.hasGlass = true;
       const d: boolean = this.darkNow();
       // 提高磨砂模糊档位，同时下调 tint 透明度：内容仍可透出，但背景细节被更柔和地糊开
@@ -827,6 +866,8 @@ struct Index {
 
   onPageHide(): void {
     this.pageActive = false;
+    if (this.videoOpen) { this.closeVideo(); }
+    if (this.previewClosing) { this.finishPreview(this.previewSequence); }
     this.stopStoryTimer();
     this.stopSmsTimer();
   }
@@ -839,7 +880,8 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageActive = false;
-    this.cancelFeedRestore();
+    this.cancelFeedRefresh();
+    if (this.videoOpen) { this.closeVideo(); }
     this.stopPolling();
     this.stopSmsTimer();
     this.stopStoryTimer();
@@ -1082,6 +1124,7 @@ struct Index {
     this.accountKey = '';
     this.preferencesReady = null;
     this.composePrefs = null;
+    this.closeVideo();
     this.commentImage = '';
     this.seenDiscover = false;
     this.seenNotices = false;
@@ -1110,6 +1153,7 @@ struct Index {
     this.myPostsLoadingMore = false;
     this.discoverLoaded = false;
     this.discoverPosts = [];
+    this.discoverSource.setItems([]);
     this.discoverTopics = [];
     this.discoverLoading = false;
     this.discoverLoadingMore = false;
@@ -1157,8 +1201,7 @@ struct Index {
     this.composeSending = false;
     this.postLikeBusyIds.clear();
     this.commentLikeBusyIds.clear();
-    this.cancelFeedRestore();
-    this.feedOffset = 0;
+    this.cancelFeedRefresh();
     this.feedMoreFailed = false;
     this.feed = [];
     this.feedSource.setItems([]);
@@ -1230,7 +1273,6 @@ struct Index {
           merged.push(item);
         }
       }
-      if (reset) { this.feedRevision++; }
       this.feed = merged;
       this.feedSource.setItems(merged);
       this.feedCursor = page.loadMoreKey;
@@ -1309,7 +1351,6 @@ struct Index {
     this.storyViewerStories = list;
     this.storyIndex = 0;
     this.storyProgress = 0;
-    this.storyImageAlpha = 1;
     const reveal = (): void => {
       this.storyOpen = true;
       this.updateSystemBars();
@@ -1424,15 +1465,6 @@ struct Index {
     this.storyLikesLoading = false;
     this.storyLikesError = '';
     this.storyLikeBusy = false;
-    this.storyImageAlpha = 0.35;
-    const fadeIn = (): void => {
-      this.storyImageAlpha = 1;
-    };
-    if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, fadeIn);
-    } else {
-      fadeIn();
-    }
     this.restartStoryTimer();
   }
 
@@ -1613,15 +1645,6 @@ struct Index {
     }
     this.storyIndex = index;
     this.storyProgress = 0;
-    this.storyImageAlpha = 0.35;
-    const fadeIn = (): void => {
-      this.storyImageAlpha = 1;
-    };
-    if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, fadeIn);
-    } else {
-      fadeIn();
-    }
     this.restartStoryTimer();
   }
 
@@ -1742,6 +1765,7 @@ struct Index {
     const discoverPostsIndex = this.discoverPosts.findIndex((p: PostUi) => p.id === post.id);
     if (discoverPostsIndex >= 0) {
       this.discoverPosts[discoverPostsIndex] = post;
+      this.discoverSource.changeItem(discoverPostsIndex, post);
     }
     const topicPostsIndex = this.topicPosts.findIndex((p: PostUi) => p.id === post.id);
     if (topicPostsIndex >= 0) {
@@ -1785,7 +1809,7 @@ struct Index {
     this.replyTargetId = '';
     this.replyTargetName = '';
     this.commentLikeBusyIds.clear();
-    const h: number | undefined = this.postCardHeights.get(item.id);
+    const h: number | undefined = this.postCardHeights.get(scope + '_' + item.id);
     this.detailSourceHeight = h !== undefined ? h : 0;
     const showDetail = (): void => {
 
@@ -2303,6 +2327,7 @@ struct Index {
         }
         this.discoverPosts = merged;
       }
+      this.discoverSource.setItems(this.discoverPosts.slice());
       if (reset || this.discoverTopics.length === 0) {
         this.discoverTopics = this.extractDiscoverTopics(this.discoverPosts);
       }
@@ -3703,54 +3728,61 @@ struct Index {
     this.feedTravel = 0;
   }
 
-  private trackFeed(): void {
-    const y = this.readOffset(this.feedScroller);
+  private trackFeed(dy: number): void {
+    if (!dy || this.activeTab !== 0) { return; }
+    const y = Math.max(0, this.lastFeedOffset + dy);
     if (y <= 2) {
       this.resetFeedHeader();
       return;
     }
-    const dy = y - this.lastFeedOffset;
     this.lastFeedOffset = y;
     if (dy * this.feedTravel < 0) { this.feedTravel = 0; }
     this.feedTravel += dy;
-    if (this.feedTravel > 24 && y > 48) { this.headerCollapsed = true; }
-    if (this.feedTravel < -16) { this.headerCollapsed = false; }
+    if (!this.headerCollapsed && this.feedTravel > 24 && y > 48) { this.headerCollapsed = true; }
+    if (this.headerCollapsed && this.feedTravel < -16) { this.headerCollapsed = false; }
   }
-  private cancelFeedRestore(): void {
-    if (this.feedRestoreTimer !== -1) {
-      clearTimeout(this.feedRestoreTimer);
-      this.feedRestoreTimer = -1;
+  private cancelFeedRefresh(): void {
+    if (this.refreshDelay !== -1) { clearTimeout(this.refreshDelay); }
+    this.refreshDelay = -1;
+    this.feedRefreshBusy = false;
+    this.feedRefreshing = false;
+  }
+
+  private async refreshHome(): Promise<void> {
+    if (this.feedRefreshBusy) { return; }
+    this.feedRefreshBusy = true;
+    this.feedRefreshing = true;
+    const epoch = this.sessionEpoch;
+    const started = Date.now();
+    // 状态接口独立完成，慢请求不占住下拉刷新。
+    if (!this.storiesLoading) { this.loadStories(true); }
+    try {
+      if (!this.feedLoading) { await this.loadFeed(true); }
+    } finally {
+      if (epoch === this.sessionEpoch && this.feedRefreshBusy) {
+        const delay = Math.max(0, 680 - (Date.now() - started));
+        this.refreshDelay = setTimeout(() => {
+          if (epoch === this.sessionEpoch) { this.cancelFeedRefresh(); }
+        }, delay);
+      }
     }
   }
 
   private switchTab(index: number): void {
     this.blurInput();
     const wasActive: number = this.activeTab;
-    if (wasActive === 0 && index !== 0 && this.feed.length > 0 && this.feedRestoreTimer === -1) {
-      this.feedOffset = Math.max(0, this.readOffset(this.feedScroller));
-    }
-    this.cancelFeedRestore();
     this.activeTab = index;
     if (index === 0) {
-      this.resetFeedHeader();
       if (wasActive === 0) {
-        // 重复点击关注才回顶刷新，空列表没有挂载 Scroller。
-        this.feedOffset = 0;
-        if (this.feed.length > 0) {
-          this.feedScroller.scrollToIndex(0, this.animEnabled, ScrollAlign.START);
+        if (this.feedRefreshBusy) { return; }
+        this.resetFeedHeader();
+        if (this.feed.length > 0 && this.readOffset(this.feedScroller) > 2) {
+          this.feedScroller.scrollToIndex(0, false, ScrollAlign.START);
         }
-        if (!this.feedLoading) { this.loadFeed(true); }
-        if (!this.storiesLoading) { this.loadStories(true); }
+        this.refreshHome();
       } else {
         if (this.feed.length === 0 && !this.feedLoading) { this.loadFeed(true); }
         if (!this.storiesLoaded && !this.storiesLoading) { this.loadStories(true); }
-        if (this.feedOffset > 0 && this.feed.length > 0) {
-          this.feedRestoreTimer = setTimeout(() => {
-            this.feedRestoreTimer = -1;
-            if (this.activeTab !== 0 || this.feed.length === 0) { return; }
-            this.feedScroller.scrollTo({ xOffset: 0, yOffset: this.feedOffset, animation: false });
-          }, 32);
-        }
       }
     } else if (index === 1) {
       this.seenDiscover = true;
@@ -3934,6 +3966,9 @@ struct Index {
       }
       if (this.repostOpen) {
         this.RepostView()
+      }
+      if (this.videoOpen) {
+        this.VideoPreview()
       }
       if (this.previewOpen) {
         this.ImageViewer()
@@ -4165,37 +4200,37 @@ struct Index {
   MainView() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
-        // 用 Stack 让切换 Tab 时新旧页面重叠淡入淡出，避免布局跳动
+        // 隐藏非当前页，保留列表滚动状态，避免透明页面继续参与绘制或抢手势。
         Stack() {
-          if (this.activeTab === 0) {
-            this.FeedView()
-          }
+          Stack() { this.FeedView() }
+              .width('100%').height('100%')
+              .visibility(this.activeTab === 0 ? Visibility.Visible : Visibility.Hidden)
+              .hitTestBehavior(this.activeTab === 0 ? HitTestMode.Default : HitTestMode.None)
+              .opacity(this.activeTab === 0 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn })
           if (this.seenDiscover || this.activeTab === 1) {
             Stack() { this.DiscoverView() }
               .width('100%').height('100%')
-              .opacity(this.activeTab === 1 ? 1 : 0)
-              .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
-              .zIndex(this.activeTab === 1 ? 1 : 0)
+              .visibility(this.activeTab === 1 ? Visibility.Visible : Visibility.Hidden)
               .hitTestBehavior(this.activeTab === 1 ? HitTestMode.Default : HitTestMode.None)
-              .accessibilityLevel(this.activeTab === 1 ? 'auto' : 'no-hide-descendants')
+              .opacity(this.activeTab === 1 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn })
           }
           if (this.seenNotices || this.activeTab === 2) {
             Stack() { this.NoticeView() }
               .width('100%').height('100%')
-              .opacity(this.activeTab === 2 ? 1 : 0)
-              .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
-              .zIndex(this.activeTab === 2 ? 1 : 0)
+              .visibility(this.activeTab === 2 ? Visibility.Visible : Visibility.Hidden)
               .hitTestBehavior(this.activeTab === 2 ? HitTestMode.Default : HitTestMode.None)
-              .accessibilityLevel(this.activeTab === 2 ? 'auto' : 'no-hide-descendants')
+              .opacity(this.activeTab === 2 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn })
           }
           if (this.seenMe || this.activeTab === 3) {
             Stack() { this.MeView() }
               .width('100%').height('100%')
-              .opacity(this.activeTab === 3 ? 1 : 0)
-              .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
-              .zIndex(this.activeTab === 3 ? 1 : 0)
+              .visibility(this.activeTab === 3 ? Visibility.Visible : Visibility.Hidden)
               .hitTestBehavior(this.activeTab === 3 ? HitTestMode.Default : HitTestMode.None)
-              .accessibilityLevel(this.activeTab === 3 ? 'auto' : 'no-hide-descendants')
+              .opacity(this.activeTab === 3 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn })
           }
         }
         .width('100%')
@@ -4233,7 +4268,7 @@ struct Index {
               : [['#B8FFFFFF', 0.0], ['#5CFFFFFF', 0.32], ['#33E6EEF8', 0.72], ['#4DFFFFFF', 1.0]])
         })
       .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
-      .shadow({ radius: 34, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 14 })
+      .shadow({ radius: 16, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 14 })
     }
     .width('100%')
     .height('100%')
@@ -4311,7 +4346,7 @@ struct Index {
   FeedHeader() {
     // 关注页顶部只保留好友状态玻璃条：内容居中；点击状态时整块玻璃面板原位放大为状态界面
     Scroll() {
-      Row({ space: 6 }) {
+      Row({ space: 8 }) {
         this.StoryOwnItem()
         ForEach(this.storyGroups, (group: StoryGroupUi) => {
           this.StoryGroupItem(group)
@@ -4355,7 +4390,7 @@ struct Index {
           : [['#B8FFFFFF', 0.0], ['#5CFFFFFF', 0.32], ['#33E6EEF8', 0.72], ['#4DFFFFFF', 1.0]])
     })
     .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
-    .shadow({ radius: 26, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 10 })
+    .shadow({ radius: 12, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 10 })
     .geometryTransition('story_panel')
     .transition(TransitionEffect.IDENTITY)
     .zIndex(2)
@@ -4422,7 +4457,7 @@ struct Index {
         .textAlign(TextAlign.Center)
         .margin({ top: 2 })
     }
-    .width(46)
+    .width(50)
     .height(62)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
@@ -4437,32 +4472,12 @@ struct Index {
       // 展开期间源头像用等高占位，关闭时共享元素从全屏收回这个位置
       Row() {
       }
-      .width(46)
+      .width(50)
       .height(62)
     } else {
       Column() {
+      Stack({ alignContent: Alignment.BottomEnd }) {
         Stack({ alignContent: Alignment.Center }) {
-          // 同一用户多条状态：在头像后方叠出两层彩色圆环，形成可展开的堆叠状态
-          if (group.stories.length > 1) {
-            Row() {
-            }
-            .width(44)
-            .height(44)
-            .borderRadius(22)
-            .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-            .border({ width: 1.5, color: this.accentCoral() })
-            .rotate({ angle: -14 })
-            .translate({ x: -4, y: 1 })
-            Row() {
-            }
-            .width(44)
-            .height(44)
-            .borderRadius(22)
-            .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-            .border({ width: 1.5, color: this.isYellow() ? '#FF4D8D' : this.accentInk() })
-            .rotate({ angle: 14 })
-            .translate({ x: 4, y: 1 })
-          }
           Stack({ alignContent: Alignment.Center }) {
             this.StoryAvatar(group.avatarUrl, group.authorName, 31)
           }
@@ -4481,7 +4496,14 @@ struct Index {
             ? [['#FFD60A', 0.0], ['#FF9F0A', 0.45], ['#FF4D8D', 1.0]]
             : [[this.accentInk(), 0.0], [this.accentInk(), 0.45], [this.accentCoral(), 1.0]]
         })
-        .shadow({ radius: 10, color: this.storyRingShadow(), offsetY: 3 })
+        if (group.stories.length > 1) {
+          Text(String(group.stories.length)).fontSize(10).fontWeight(FontWeight.Medium)
+            .height(16).constraintSize({ minWidth: 16, maxWidth: 30 }).maxLines(1)
+            .padding({ left: 3, right: 3 }).textAlign(TextAlign.Center)
+            .fontColor(this.onAccent()).backgroundColor(this.accentBg()).borderRadius(8)
+            .border({ width: 1, color: this.cardBg() })
+        }
+      }.width(46).height(44).clip(true)
         Text(group.authorName === '' ? '即友' : group.authorName)
           .fontSize(9)
           .fontColor(this.tc('#555555'))
@@ -4492,7 +4514,7 @@ struct Index {
           .textAlign(TextAlign.Center)
           .margin({ top: 2 })
       }
-      .width(46)
+      .width(50)
       .height(62)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
@@ -4500,64 +4522,6 @@ struct Index {
         this.openStoryGroup(group);
       })
     }
-  }
-
-  @Builder
-  StoriesPanel() {
-    Row() {
-      Scroll() {
-        Row({ space: 6 }) {
-          this.StoryOwnItem()
-          ForEach(this.storyGroups, (group: StoryGroupUi) => {
-            this.StoryGroupItem(group)
-          }, (group: StoryGroupUi) => group.userId + '_' + group.latestAt + '_' + group.stories.length)
-          if (this.storiesLoading && this.storyGroups.length === 0) {
-            LoadingProgress()
-              .width(18)
-              .height(18)
-              .color(this.tc('#888888'))
-              .margin({ left: 2, right: 4 })
-          } else if (this.storiesLoaded && this.storyGroups.length === 0) {
-            Text('暂无好友状态')
-              .fontSize(10)
-              .fontColor(this.tc('#888888'))
-              .maxLines(2)
-              .width(74)
-              .margin({ left: 2, right: 4 })
-          }
-        }
-        .height('100%')
-        .padding({ left: 5, right: 5 })
-        .alignItems(VerticalAlign.Center)
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .width('100%')
-      .height('100%')
-    }
-    .width('52%')
-    .height(68)
-    .margin({ left: '43%', top: 10 })
-    .borderRadius(26)
-    .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
-    .backgroundEffect(this.bottomGlassEffect())
-    .linearGradient({
-      angle: 180,
-      colors: this.hasGlass
-        ? [['#00000000', 0.0], ['#00000000', 1.0]]
-        : (this.darkNow()
-          ? [['#733A3A40', 0.0], ['#401F1F22', 0.35], ['#26141416', 0.72], ['#3D2C2C2E', 1.0]]
-          : [['#B8FFFFFF', 0.0], ['#5CFFFFFF', 0.32], ['#33E6EEF8', 0.72], ['#4DFFFFFF', 1.0]])
-    })
-    .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
-    .shadow({ radius: 26, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 10 })
-    // 展开时状态条向右下轻退并淡出，把视觉中心让给从当前头像展开的全屏 Story
-    .translate({ x: this.storyOpen ? 44 : 0, y: this.storyOpen ? 36 : 0 })
-    .scale({ x: this.storyOpen ? 0.88 : 1, y: this.storyOpen ? 0.88 : 1 })
-    .opacity(this.storyOpen ? 0 : 1)
-    .hitTestBehavior(this.storyOpen ? HitTestMode.None : HitTestMode.Default)
-    .zIndex(3)
   }
 
   @Builder
@@ -4604,8 +4568,7 @@ struct Index {
             ListItem() {
               this.PostCard(item, 'feed')
             }
-          }, (item: PostUi) => 'feed_' + this.feedRevision + '_' + item.id + '_' + item.liked + '_' +
-            item.likeCount + '_' + item.commentCount + '_' + item.repostCount + '_' + item.pinned)
+          }, (item: PostUi) => 'feed_' + this.feedSource.key(item.id))
           ListItem() {
             this.FeedFooter()
           }
@@ -4614,26 +4577,19 @@ struct Index {
         .height('100%')
         .padding({ left: 12, right: 12 })
         .contentEndOffset(104)
-        .edgeEffect(EdgeEffect.Spring)
+        .edgeEffect(EdgeEffect.None)
         .cachedCount(2)
-        .onDidScroll(() => { this.trackFeed(); })
+        .onDidScroll((offset: number) => { this.trackFeed(offset); })
         .onReachStart(() => { this.resetFeedHeader(); })
 
         .onReachEnd(() => {
-          if (!this.feedLoading && !this.feedMoreFailed && this.feedHasMore && this.feed.length > 0) {
+          if (this.activeTab === 0 && !this.feedLoading && !this.feedMoreFailed && this.feedHasMore && this.feed.length > 0) {
             this.loadFeed(false);
           }
         })
         }
-        .refreshOffset(114)
-        .onRefreshing(async () => {
-          const epoch = this.sessionEpoch;
-          try {
-            await Promise.all([this.loadFeed(true), this.loadStories(true)]);
-          } finally {
-            if (epoch === this.sessionEpoch) { this.feedRefreshing = false; }
-          }
-        })
+        .refreshOffset(64)
+        .onRefreshing(() => { this.refreshHome(); })
       }
       Stack({ alignContent: Alignment.TopStart }) {
         if (this.storyOpen) {
@@ -4649,10 +4605,10 @@ struct Index {
       }
       .width('100%')
       .height(90)
-      .translate({ y: this.headerCollapsed ? -108 : 0 })
-      .opacity(this.headerCollapsed ? 0 : 1)
+      .translate({ y: this.headerCollapsed || this.feedRefreshing ? -108 : 0 })
+      .opacity(this.headerCollapsed || this.feedRefreshing ? 0 : 1)
       .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
-      .hitTestBehavior(this.headerCollapsed ? HitTestMode.None : HitTestMode.Transparent)
+      .hitTestBehavior(this.headerCollapsed || this.feedRefreshing ? HitTestMode.None : HitTestMode.Transparent)
       .zIndex(3)
     }
     .width('100%')
@@ -4754,15 +4710,17 @@ struct Index {
     return 4 / 3;
   }
 
-  private singleImgW(aspect: number): number {
-    const width = Math.max(1, this.pageWidth - 56);
+  private singleImgW(aspect: number, scope: string): number {
+    const width = Math.max(1, this.pageWidth - 60);
     const ratio = this.singleImgRatio(aspect);
-    const share = ratio > 1.1 ? 1 : (ratio >= 0.9 ? 0.84 : 0.78);
-    return Math.round(Math.min(width * share, Math.min(460, this.pageHeight * 0.60) * ratio));
+    const small = scope === 'reply' || scope === 'comment';
+    const cap = small ? 124 : (scope === 'detail' ? 300 : 218);
+    const share = small ? 0.48 : (scope === 'detail' ? 0.94 : (ratio > 1.1 ? 0.78 : 0.62));
+    return Math.max(1, Math.round(Math.min(width * share, cap * ratio, scope === 'detail' ? 440 : 268)));
   }
 
-  private singleImgH(aspect: number): number {
-    return Math.round(this.singleImgW(aspect) / this.singleImgRatio(aspect));
+  private singleImgH(aspect: number, scope: string): number {
+    return Math.max(1, Math.round(this.singleImgW(aspect, scope) / this.singleImgRatio(aspect)));
   }
 
   private gridCols(count: number): number {
@@ -4785,26 +4743,23 @@ struct Index {
   }
 
   @Builder
-  ImageGrid(urls: string[], aspects: number[], itemId: string, scope: string) {
+  ImageGrid(urls: string[], aspects: number[], itemId: string, scope: string, thumbnails: string[] = []) {
     if (urls.length === 1) {
       Stack() {
 
-        Image(urls[0])
+        Image(thumbnails[0] || urls[0])
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Cover)
           .borderRadius(10)
           .opacity(this.previewOpen && this.previewKey === this.imgKey(scope, itemId, 0) ? 0 : 1)
-          .onTouch((event: TouchEvent) => {
-            event.stopPropagation();
-          })
           .onClick((event: ClickEvent) => {
             this.openFromThumb(urls[0], this.imgKey(scope, itemId, 0), event, urls, 0, scope + '_' + itemId);
           })
 
       }
-      .width(this.singleImgW(aspects.length > 0 ? aspects[0] : 0))
-      .height(this.singleImgH(aspects.length > 0 ? aspects[0] : 0))
+      .width(this.singleImgW(aspects.length > 0 ? aspects[0] : 0, scope))
+      .height(this.singleImgH(aspects.length > 0 ? aspects[0] : 0, scope))
       .backgroundColor(this.pc('#EDEEF2', '#2C2C2E'))
       .borderRadius(10)
       .clip(true)
@@ -4815,15 +4770,12 @@ struct Index {
         ForEach(urls, (url: string, index: number) => {
           Stack() {
 
-            Image(url)
+            Image(thumbnails[index] || url)
               .width('100%')
               .height('100%')
               .objectFit(ImageFit.Cover)
               .borderRadius(8)
               .opacity(this.previewOpen && this.previewKey === this.imgKey(scope, itemId, index) ? 0 : 1)
-              .onTouch((event: TouchEvent) => {
-                event.stopPropagation();
-              })
               .onClick((event: ClickEvent) => {
                 this.openFromThumb(url, this.imgKey(scope, itemId, index), event, urls, index, scope + '_' + itemId);
               })
@@ -4905,25 +4857,125 @@ struct Index {
     } catch (_) { this.toast('无法打开网页，可尝试复制链接'); }
   }
 
+  private clearVideoTimer(): void {
+    if (this.videoTimer !== -1) { clearTimeout(this.videoTimer); }
+    this.videoTimer = -1;
+  }
+
+  private closeVideo(): void {
+    this.clearVideoTimer();
+    this.videoRequest++;
+    this.videoOpen = false;
+    this.videoSource = '';
+    this.videoCover = '';
+    this.videoError = '';
+    this.videoReady = false;
+    this.videoPage = '';
+  }
+
+  private async previewVideo(item: PostUi): Promise<void> {
+    if (this.videoOpen) { return; }
+    const seq = ++this.videoRequest;
+    this.videoPage = this.webAddress(item);
+    this.videoCover = item.videoCover || '';
+    this.videoSource = item.videoUrl || '';
+    this.videoError = '';
+    this.videoReady = false;
+    this.videoOpen = true;
+    this.clearVideoTimer();
+    this.videoTimer = setTimeout(() => {
+      if (seq !== this.videoRequest || !this.videoOpen || this.videoReady || this.videoError) { return; }
+      this.videoRequest++;
+      this.videoTimer = -1;
+      this.videoError = '视频加载超时，可在网页版查看';
+    }, 15000);
+    if (this.videoSource) { return; }
+    try {
+      const id = item.type === 'REPOST' ? item.targetId : item.id;
+      if (id) {
+        const fresh = await JikeApi.get().getPostDetail(id);
+        if (seq !== this.videoRequest) { return; }
+        if (fresh.id === id) {
+          this.videoCover = fresh.videoCover || this.videoCover;
+          this.videoSource = fresh.videoUrl || '';
+        }
+      }
+      if (!this.videoSource) { this.clearVideoTimer(); this.videoError = '这条动态暂未提供可播放的视频地址'; }
+    } catch (_) {
+      if (seq === this.videoRequest) { this.clearVideoTimer(); this.videoError = '获取视频失败，请检查网络'; }
+    }
+  }
+
+  @Builder
+  VideoPreview() {
+    Column() {
+      Row() {
+        Button('关闭').fontSize(15).backgroundColor('#303036').fontColor(Color.White)
+          .onClick(() => { this.closeVideo(); })
+        Blank()
+        Text('视频预览').fontColor(Color.White).fontSize(16).fontWeight(FontWeight.Medium)
+        Blank()
+        Button('网页版').fontSize(14).backgroundColor('#303036').fontColor(Color.White)
+          .onClick(() => { this.openWeb(this.videoPage); })
+      }.width('100%').padding(12)
+      Stack() {
+        if (this.videoSource && !this.videoError) {
+          Video({ src: this.videoSource, previewUri: this.videoCover })
+            .width('100%').height('100%').objectFit(ImageFit.Contain)
+            .autoPlay(true).controls(true).muted(false)
+            .onPrepared(() => { this.clearVideoTimer(); this.videoReady = true; })
+            .onError(() => { this.clearVideoTimer(); this.videoError = '视频加载失败，可在网页版查看'; })
+        } else if (this.videoCover) {
+          Image(this.videoCover).objectFit(ImageFit.Contain).width('100%').height('100%')
+        }
+        if (this.videoError) {
+          Text(this.videoError).fontColor(Color.White).fontSize(14).backgroundColor('#BB151515')
+            .padding(12).borderRadius(12)
+        } else if (!this.videoReady) {
+          LoadingProgress().width(32).height(32).color(Color.White).hitTestBehavior(HitTestMode.None)
+        }
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%').backgroundColor(Color.Black).zIndex(60)
+      .transition(this.scaleTransition(0.97))
+  }
+
   @Builder
   LinkCard(item: PostUi) {
     if (item.hasVideo) {
       Stack({ alignContent: Alignment.Center }) {
         if (item.videoCover) {
-          Image(item.videoCover).width('100%').height(166).objectFit(ImageFit.Cover)
+          Image(item.videoCover).width('100%').height('100%').objectFit(ImageFit.Cover)
         }
-        Text('▶  在网页版播放').fontColor(Color.White).fontSize(14)
+        Text('▶  预览视频').fontColor(Color.White).fontSize(14)
           .padding({ left: 16, right: 16, top: 10, bottom: 10 }).backgroundColor('#A6000000').borderRadius(20)
-      }.width('100%').padding(item.videoCover ? 0 : 10).margin({ top: 8 })
-        .clip(true).borderRadius(12).backgroundColor(this.accentSoftBg())
-        .onClick(() => { this.openWeb(this.webAddress(item)); })
+      }.width('100%').aspectRatio(16 / 9).constraintSize({ maxHeight: 224 }).margin({ top: 8 })
+        .clip(true).borderRadius(12).backgroundColor('#202425')
+        .onClick(() => { this.previewVideo(item); })
     }
-    if (item.linkTitle || item.linkUrl) {
-      Text(item.linkTitle || item.linkUrl).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontSize(14).fontColor(this.accentInk()).padding(10).borderRadius(10)
-        .margin({ top: 8 }).width('100%').backgroundColor(this.accentSoftBg())
-        .onClick(() => { this.openWeb(item.linkUrl); })
-        .bindContextMenu(this.LinkOptions(item.linkUrl), ResponseType.LongPress)
+    if (item.linkTitle || (item.linkUrl && item.linkUrl !== item.videoUrl)) {
+      Row({ space: 10 }) {
+        if (item.linkImage) {
+          Image(item.linkImage).width(64).height(64).objectFit(ImageFit.Cover).borderRadius(9)
+        } else {
+          Stack() {
+            Text('↗').fontSize(25).fontWeight(FontWeight.Medium).fontColor(this.accentInk())
+          }.width(48).height(48).backgroundColor(this.accentSoftBg()).borderRadius(10)
+        }
+        Column({ space: 4 }) {
+          Text(item.linkTitle || item.linkUrl).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontWeight(FontWeight.Medium).fontSize(14).lineHeight(19).fontColor(this.tc('#111111'))
+          if (item.linkDescription && item.linkDescription !== item.linkTitle) {
+            Text(item.linkDescription).fontSize(12).fontColor(this.tc('#666666'))
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          Text(item.linkSource ? '链接  ·  ' + item.linkSource : '链接')
+            .fontSize(11).fontColor(this.accentInk()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.tc('#888888')])
+      }.width('100%').padding(10).margin({ top: 10 }).borderRadius(12)
+        .backgroundColor(this.pc('#F4F6F6', '#292D2E'))
+        .onClick(() => { this.openWeb(item.linkUrl || this.webAddress(item)); })
+        .bindContextMenu(this.LinkOptions(item.linkUrl || this.webAddress(item)), ResponseType.LongPress)
     }
   }
 
@@ -4967,9 +5019,6 @@ struct Index {
         Stack() {
           this.UserAvatar(item.avatarUrl, item.authorName, 36)
         }
-        .onTouch((event: TouchEvent) => {
-          event.stopPropagation();
-        })
         .onClick(() => {
           this.openUser(item.authorUsername, item.authorName);
         })
@@ -4978,9 +5027,6 @@ struct Index {
             .fontSize(15).fontWeight(FontWeight.Bold).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontColor(this.tc('#111111'))
-            .onTouch((event: TouchEvent) => {
-              event.stopPropagation();
-            })
             .onClick(() => {
               this.openUser(item.authorUsername, item.authorName);
             })
@@ -4991,9 +5037,6 @@ struct Index {
               .margin({ top: 2 })
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .onTouch((event: TouchEvent) => {
-                event.stopPropagation();
-              })
               .onClick(() => {
                 this.openTopic(item.topicId, item.topicName);
               })
@@ -5017,7 +5060,7 @@ struct Index {
       }
       .width('100%')
 
-      if (item.content !== '') {
+      if (item.content !== '' && item.content.trim() !== item.linkUrl) {
         Text(item.content)
           .fontSize(16).lineHeight(24).margin({ top: 8 }).width('100%')
           .maxLines(10).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -5025,7 +5068,7 @@ struct Index {
       }
 
       if (item.imageUrls.length > 0) {
-        this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope)
+        this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope, item.thumbnailUrls ?? [])
       }
 
       if (item.targetId || item.targetContent !== '' || item.targetAuthorName !== '') {
@@ -5075,9 +5118,6 @@ struct Index {
         }
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
-        .onTouch((event: TouchEvent) => {
-          event.stopPropagation();
-        })
         .onClick(() => {
           this.openRepost(item);
         })
@@ -5093,12 +5133,10 @@ struct Index {
     .borderRadius(14)
     .shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
     .alignItems(HorizontalAlign.Start)
-    .onAreaChange((oldValue: Area, newValue: Area) => {
-      const h: number = this.areaNumber(newValue.height);
-      if (h > 0) {
-        this.postCardHeights.set(item.id, h);
-      }
-    })
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+        const h = this.areaNumber(size.height ?? 0);
+        if (h > 0) { this.postCardHeights.set(scope + '_' + item.id, h); }
+      })
     // 官方一镜到底共享元素：与详情页根容器绑定同一 id
     .geometryTransition('post_hero_' + scope + '_' + item.id)
     .transition(TransitionEffect.IDENTITY)
@@ -5201,7 +5239,7 @@ struct Index {
                     this.loadDetail(this.detailReqSeq, this.detailComments.length > 0);
                   })
               }
-              if (this.detail.content !== '') {
+              if (this.detail.content !== '' && this.detail.content.trim() !== this.detail.linkUrl) {
                 Text(this.detail.content).fontSize(16).lineHeight(24).margin({ top: 12 }).width('100%')
                   .fontColor(this.tc('#111111'))
                   .copyOption(CopyOptions.LocalDevice)
@@ -5232,7 +5270,6 @@ struct Index {
                             .objectFit(ImageFit.Cover)
                             .borderRadius(6)
                             .opacity(this.previewOpen && this.previewKey === this.imgKey('quoted', this.detail.id, index) ? 0 : 1)
-                            .onTouch((event: TouchEvent) => { event.stopPropagation(); })
                             .onClick((event: ClickEvent) => {
                               this.openFromThumb(url, this.imgKey('quoted', this.detail.id, index), event,
                                 this.detail.targetImageUrls, index, 'quoted_' + this.detail.id);
@@ -5712,6 +5749,8 @@ struct Index {
   @Builder
   StoryViewer() {
     Stack({ alignContent: Alignment.Center }) {
+      Column().width('100%').height('100%')
+        .onClick(() => { this.closeStory(); })
       Stack({ alignContent: Alignment.TopStart }) {
         Column() {
           // 顶部多段进度条
@@ -5832,40 +5871,38 @@ struct Index {
           .padding({ left: 8, right: 4, top: 4, bottom: 6 })
           .alignItems(VerticalAlign.Center)
 
-          // 当前状态图片：点击左右半屏切换上一张/下一张
-          Stack({ alignContent: Alignment.Center }) {
-            if (this.activeStory().imageUrl !== '') {
-              Image(this.activeStory().imageUrl)
-                .width('100%')
-                .height('100%')
-                .objectFit(ImageFit.Contain)
-                .opacity(this.storyImageAlpha)
-            }
-            Row() {
-              Row() {
-              }
-              .layoutWeight(1)
-              .height('100%')
-          .gesture(GestureGroup(GestureMode.Exclusive,
-            TapGesture({ count: 2 }).onAction(() => {
-              if (!this.activeStory().liked) { this.toggleStoryLike(); }
-            }),
-            TapGesture().onAction(() => { this.prevStory(); })
-          ))
-              Row() {
-              }
-              .layoutWeight(1)
-              .height('100%')
-          .gesture(GestureGroup(GestureMode.Exclusive,
-            TapGesture({ count: 2 }).onAction(() => {
-              if (!this.activeStory().liked) { this.toggleStoryLike(); }
-            }),
-            TapGesture().onAction(() => { this.nextStory(); })
-          ))
-            }
-            .width('100%')
-            .height('100%')
+        // 同一好友的状态按原有顺序翻页。左右轻点、横滑和自动进度使用同一个下标。
+        Swiper() {
+          ForEach(this.storyViewerStories, (story: StoryUi, idx: number) => {
+            Stack() {
+              Image(story.imageUrl)
+                .width('100%').height('100%').objectFit(ImageFit.Contain)
+                .gesture(GestureGroup(GestureMode.Exclusive,
+                  TapGesture({ count: 2 }).onAction(() => {
+                    if (idx === this.storyIndex && !this.activeStory().liked) { this.toggleStoryLike(); }
+                  }),
+                  TapGesture().onAction((event: GestureEvent) => {
+                    if (idx !== this.storyIndex || !event.fingerList.length) { return; }
+                    const w = this.areaNumber(event.target.area.width);
+                    if (event.fingerList[0].localX < w / 2) { this.prevStory(); }
+                    else { this.nextStory(); }
+                  })
+                ))
+            }.width('100%').height('100%')
+          }, (story: StoryUi, idx: number) => story.id + '_' + idx)
+        }
+        .index(this.storyIndex).loop(false).indicator(false).cachedCount(1)
+        .disableSwipe(this.storyViewerStories.length < 2)
+        .duration(this.animEnabled ? 200 : 0)
+        .onChange((idx: number) => {
+          if (this.storyOpen && this.storySheetMode === '' && this.storyIndex !== idx) { this.changeStory(idx); }
+        })
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down) { this.stopStoryTimer(); }
+          if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+            this.restartStoryTimer(true);
           }
+        })
           .width('100%')
           .layoutWeight(1)
           .backgroundColor('#111111')
@@ -5993,9 +6030,6 @@ struct Index {
     .height('100%')
     .backgroundColor(this.pc('#33000000', '#66000000'))
     .zIndex(10)
-    .onClick(() => {
-      this.closeStory();
-    })
     .onTouch((event: TouchEvent) => {
       event.stopPropagation();
     })
@@ -6909,11 +6943,11 @@ struct Index {
         .padding(40)
       } else {
         List({ space: 10, scroller: this.discoverScroller }) {
-          ForEach(this.discoverPosts, (item: PostUi) => {
+          LazyForEach(this.discoverSource, (item: PostUi) => {
             ListItem() {
               this.PostCard(item, 'discover')
             }
-          }, (item: PostUi) => item.id + '_' + item.liked + '_' + item.likeCount + '_' + item.commentCount)
+          }, (item: PostUi) => 'discover_' + this.discoverSource.key(item.id))
           ListItem() {
             Row() {
               if (this.discoverLoadingMore) {
@@ -6938,7 +6972,7 @@ struct Index {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .onReachEnd(() => {
-          if (!this.discoverLoading && !this.discoverLoadingMore && this.discoverHasMore && this.discoverPosts.length > 0) {
+          if (this.activeTab === 1 && !this.discoverLoading && !this.discoverLoadingMore && this.discoverHasMore && this.discoverPosts.length > 0) {
             this.loadDiscover(false);
           }
         })
@@ -7287,7 +7321,7 @@ struct Index {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .onReachEnd(() => {
-          if (!this.noticesLoading && this.noticesHasMore) {
+          if (this.activeTab === 2 && !this.noticesLoading && this.noticesHasMore) {
             this.loadNotifications(false);
           }
         })
@@ -7454,7 +7488,7 @@ struct Index {
             Row({ space: 12 }) {
               Image($r('app.media.icon')).width(48).height(48).borderRadius(14)
               Column({ space: 4 }) {
-                Text('枝间  v1.4.0').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                Text('枝间  v1.4.1').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
                 Text('在枝间，听见彼此。').fontSize(12).fontColor(this.accentInk())
               }.alignItems(HorizontalAlign.Start)
             }.width('100%').margin({ top: 12 })
@@ -8149,6 +8183,18 @@ struct Index {
     }.width('100%').height('100%').padding(14).backgroundColor(this.pageBg()).transition(this.slideXTransition())
   }
   @Builder
+  PersonalMenu() {
+    Menu() {
+      ForEach(['本机收藏', '相册', '常用圈子'], (title: string) => {
+        MenuItem({ content: title }).onClick(() => {
+          this.libraryMode = title;
+          this.pushStack('library');
+        })
+      }, (title: string) => title)
+      MenuItem({ content: '网页版' }).onClick(() => { this.openWeb('https://web.okjike.com/'); })
+    }
+  }
+  @Builder
   MeView() {
     List() {
       ListItem() {
@@ -8176,6 +8222,9 @@ struct Index {
               .alignItems(HorizontalAlign.Start)
               .margin({ left: 12 })
               Blank()
+            Button('•••').height(34).width(42).fontSize(14).padding(0).margin({ right: 6 })
+              .fontColor(this.tc('#555555')).backgroundColor(this.cardBg())
+              .accessibilityText('更多').bindMenu(this.PersonalMenu())
               Text('设置')
                 .fontSize(13).fontColor(this.tc('#111111'))
                 .padding({ left: 14, right: 14, top: 7, bottom: 7 })
@@ -8260,17 +8309,6 @@ struct Index {
             .margin({ top: 16 })
           }
 
-          Row({ space: 5 }) {
-            ForEach(['本机收藏', '相册', '常用圈子', '网页版'], (title: string) => {
-              Button(title).layoutWeight(1).height(38).fontSize(13).padding(0).borderRadius(12)
-                .backgroundColor(this.accentSoftBg()).fontColor(this.accentInk())
-                .onClick(() => {
-                  if (title === '网页版') { this.openWeb('https://web.okjike.com/'); return; }
-                  this.libraryMode = title;
-                  this.pushStack('library');
-                })
-            }, (title: string) => title)
-          }.width('100%').margin({ top: 16 })
           // 我的动态：首屏 20 条 + 触底分页 + 本地缓存
           Column() {
             Row() {
@@ -8316,7 +8354,7 @@ struct Index {
             .padding({ left: 16, right: 16 })
             .margin({ bottom: 10 })
           }
-        }, (item: PostUi) => 'me_' + item.id + '_' + item.liked + '_' + item.likeCount + '_' + item.commentCount)
+        }, (item: PostUi) => 'me_' + this.myPostsSource.key(item.id))
       }
 
       if (this.myPosts.length > 0) {
@@ -8348,7 +8386,7 @@ struct Index {
     .contentEndOffset(104)
     .edgeEffect(EdgeEffect.Spring)
     .onReachEnd(() => {
-      if (this.myPosts.length > 0 && this.myPostsHasMore && !this.myPostsLoadingMore) {
+      if (this.activeTab === 3 && this.myPosts.length > 0 && this.myPostsHasMore && !this.myPostsLoadingMore) {
         this.loadMoreMyPosts();
       }
     })
@@ -8520,30 +8558,37 @@ struct Index {
     }
   }
 
+  private finishPreview(seq: number): void {
+    if (!this.previewClosing || seq !== this.previewSequence) { return; }
+    if (this.previewExitTimer !== -1) { clearTimeout(this.previewExitTimer); }
+    this.previewExitTimer = -1;
+    this.previewOpen = false;
+    this.previewClosing = false;
+    this.previewScale = 1;
+    this.viewerX = 0;
+    this.viewerY = 0;
+    this.previewTx = 0;
+    this.previewTy = 0;
+    this.previewSwipeY = 0;
+    this.backdropAlpha = 0;
+    this.updateSystemBars();
+  }
   private closePreview(): void {
     if (!this.previewOpen || this.previewClosing) {
       return;
     }
     this.previewClosing = true;
+    const seq = ++this.previewSequence;
+    if (!this.animEnabled) { this.finishPreview(seq); return; }
+    // 动画被系统中断时也要移除透明的全屏手势层。
+    this.previewExitTimer = setTimeout(() => { this.finishPreview(seq); }, 400);
     const t: number[] = this.targetTransform(this.previewKey);
     this.previewTx = 0;
     this.previewTy = 0;
     this.getUIContext().animateTo({
       duration: this.animEnabled ? 180 : 0,
       curve: Curve.FastOutSlowIn,
-      onFinish: () => {
-        this.previewOpen = false;
-        this.previewClosing = false;
-        this.previewScale = 1;
-        this.viewerX = 0;
-        this.viewerY = 0;
-        this.previewTx = 0;
-        this.previewTy = 0;
-
-        this.previewSwipeY = 0;
-        this.backdropAlpha = 0;
-        this.updateSystemBars();
-      }
+      onFinish: () => { this.finishPreview(seq); }
     }, () => {
       this.backdropAlpha = 0;
       this.previewScale = t[0];

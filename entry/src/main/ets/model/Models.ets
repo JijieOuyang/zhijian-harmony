@@ -60,6 +60,10 @@ export interface ApiTopic extends TopicFields {
 }
 
 export interface ApiLinkInfo {
+  description?: string;
+  summary?: string;
+  image?: ApiImage;
+  url?: string;
   title?: string;
   pictureUrl?: string;
   linkUrl?: string;
@@ -67,6 +71,13 @@ export interface ApiLinkInfo {
 }
 
 export interface ApiVideo {
+  url?: string;
+  playUrl?: string;
+  videoUrl?: string;
+  mediaUrl?: string;
+  mp4Url?: string;
+  hlsUrl?: string;
+  coverUrl?: string;
   type?: string;
   duration?: number;
   width?: number;
@@ -171,6 +182,11 @@ export interface PostUi {
   pinned: boolean;
   imageUrls: string[];
   imageAspects: number[];
+  thumbnailUrls?: string[];
+  linkImage?: string;
+  linkSource?: string;
+  linkDescription?: string;
+  videoUrl?: string;
   linkTitle: string;
   linkUrl: string;
   hasVideo?: boolean;

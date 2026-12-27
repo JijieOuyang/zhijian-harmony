@@ -20,7 +20,7 @@ const names = [
   'loadFeed', 'stopPolling', 'switchLoginMode', 'isValidPhone', 'loginBySms', 'sendSms', 'stopSmsTimer',
   'syncSmsTimer', 'createSessionAndPoll', 'schedulePoll', 'checkLogin', 'startQrLogin',
   'stopStoryTimer', 'restartStoryTimer', 'openStorySheet', 'closeStorySheet', 'onPageHide', 'onPageShow',
-  'switchTab', 'cancelFeedRestore', 'darkNow', 'pc', 'isYellow', 'accentBg', 'onAccent', 'accentInk', 'pageBg'
+  'switchTab', 'refreshHome', 'cancelFeedRefresh', 'trackFeed', 'finishPreview', 'changeStory','activeStory','nextStory','prevStory', 'darkNow', 'pc', 'isYellow', 'accentBg', 'onAccent', 'accentInk', 'pageBg'
 ];
 const script = stripTypeScriptTypes(brand + '\nclass Page {\n' + names.map(n => method(index,n)).join('\n') +
   '\n}\nclass Service {\n' + method(service,'awaitLogin') + '\n}\n({ Page, Service, paletteFor, PALETTES })');
@@ -41,7 +41,7 @@ function fixture() {
     blurInput() {}, toast() {}, feed: [], feedSource: { setItems(items) { this.items = items; } },
     feedCursor: null, sessionEpoch: 1, storyTimer: -1, storyStartTimer: -1, storySheetMode: '',
     storyOpen: false, activeStory: () => ({ id: 'story' }), markActiveStoryRead() {},
-    feedRestoreTimer: -1, resetFeedHeader() {}
+    refreshDelay: -1, resetFeedHeader() {}, updateSystemBars() {}
   });
   return { env, page, api, jobs, advance(ms) { now += ms; for (const f of [...jobs.values()]) f(); } };
 }
@@ -146,9 +146,9 @@ test('failed refresh retains cursor and pagination deduplicates both pages', asy
 
 test('switching back restores position without a request, second tap refreshes', () => {
   const { page, advance } = fixture();
-  let requests = 0, offset = 0;
+  let requests = 0, offset = 432;
   Object.assign(page,{ activeTab:0, feed:[{id:'a'}], storiesLoaded:true, discoverLoaded:true,
-    readOffset:()=>432, loadFeed:()=>requests++, loadStories:()=>requests++,
+    readOffset:()=>offset, loadFeed:()=>requests++, loadStories:()=>requests++,
     feedScroller:{ scrollTo(p){offset = p.yOffset;}, scrollToIndex(){offset=0;} } });
   page.switchTab(1);
   page.switchTab(0);
@@ -157,6 +157,8 @@ test('switching back restores position without a request, second tap refreshes',
   assert.equal(requests,0);
   page.switchTab(0);
   assert.equal(requests,2);
+  assert.equal(offset,0);
+  assert.equal(page.feedRefreshing,true);
 });
 
 test('story sheet and background pause progression and resume remaining time', () => {
@@ -182,13 +184,14 @@ const normal = source('model/Normalize.ets').split("from '../util/TimeUtil';")[1
 const detailMethods = [
   'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments',
   'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','isSaved','saveSearches',
-  'personalTopics','albumUrls','jumpToComments','applyCommentLikeById','doSearch'
+  'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
 ];
 const real = stripTypeScriptTypes(normal + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
   '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, toCommentUi, toNoticeUi, toPostUi })');
 function detailFixture() {
   const api = {}, frames = [], calls = [], writes = new Map();
   const env = runInNewContext(real, {
+    setTimeout: f=>{frames.push(f);return 1;}, clearTimeout() {},
     formatRelativeTime: t => t, JikeApi: { get: () => api }, http: { RequestMethod: { POST:'POST' } },
     NextFrame: class { constructor(f) { frames.push(f); } }
   });
@@ -196,7 +199,7 @@ function detailFixture() {
     getUIContext: () => ({postFrameCallback() {}, getHostContext: () => ({openLink: u=>calls.push(u)})}),
     sessionEpoch:1, detailReqSeq:2, detailPostId:'post', detail:{type:'ORIGINAL_POST'}, commentsSeq:0,
     detailComments:[], commentDraft:'  ', commentImage:'', replyTargetId:'', detailLoading:false,
-    notices:[], discoverPosts:[], discoverSeq:3, searchSeq:0, bookmarks:[], recentSearches:[],
+    discoverSource:{setItems(){}}, notices:[], discoverPosts:[], discoverSeq:3, searchSeq:0, bookmarks:[], recentSearches:[],
     composePrefs:{ putSync:(k,v)=>writes.set(k,v), deleteSync:k=>writes.delete(k), flush:async()=>{} },
     blurInput() {}, toast() {}, syncFeedPost() {}, supplementSearchTopics() {}
   });
@@ -366,4 +369,130 @@ test('old followers response never ends a new request loading state',async()=>{
   api.getUserFollowingList=async()=>{loader.userListSeq++;return {users:[]};};
   await loader.loadUserList(true);
   assert.equal(loader.userListLoading,true);
+});
+
+test('repeat tap at the top shows refresh and coalesces simultaneous pull and tap',async()=>{
+  const {page,advance}=fixture();
+  let requests=0;
+  Object.assign(page,{activeTab:0,feed:[{id:'1'}],readOffset:()=>0,loadFeed:async()=>requests++,
+    loadStories:async()=>requests++,feedScroller:{scrollToIndex(){assert.fail('redundant scroll');}}});
+  page.switchTab(0);
+  assert.equal(page.feedRefreshing,true);
+  await page.refreshHome();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(requests,2);
+  advance(700);
+  assert.equal(page.feedRefreshing,false);
+  assert.equal(page.feedRefreshBusy,false);
+});
+test('slow story list cannot lock feed refresh or trigger duplicate feed requests',async()=>{
+  const {page,advance}=fixture();
+  let resolve;
+  page.loadStories=()=>new Promise(r=>resolve=r);
+  page.loadFeed=async()=>{};
+  await page.refreshHome();
+  advance(700);
+  assert.equal(page.feedRefreshing,false);
+  resolve();
+});
+test('manual story navigation resets progress and resumes one timer',()=>{
+  const {page,jobs,advance}=fixture();
+  delete page.activeStory;
+  Object.assign(page,{storyOpen:true,storyViewerStories:[{id:'first'},{id:'second'},{id:'third'}],storyIndex:0});
+  page.restartStoryTimer(); advance(1800); page.nextStory();
+  assert.equal(page.activeStory().id,'second');
+  assert.equal(page.storyProgress,0);
+  assert.equal(jobs.size,1);
+  page.prevStory();assert.equal(page.storyIndex,0);page.changeStory(2);
+  page.changeStory(3);assert.equal(page.storyIndex,2);
+  page.stopStoryTimer();assert.equal(jobs.size,0);
+});
+test('interrupted image transition cannot leave an input shield or close a later preview',()=>{
+  const {page}=fixture();
+  Object.assign(page,{previewOpen:true,previewClosing:true,previewSequence:3,previewExitTimer:-1});
+  page.finishPreview(2);assert.equal(page.previewOpen,true);
+  page.finishPreview(3);assert.equal(page.previewOpen,false);
+  assert.equal(page.previewClosing,false);
+});
+test('single-image caps apply to portrait, landscape, comment and narrow layouts',()=>{
+  const {page}=detailFixture();
+  for(const width of [300,366,460,768])for(const ratio of [0,0.12,0.9,1,1.333,2.4,8]){
+    page.pageWidth=width;
+    assert.ok(page.singleImgW(ratio,'feed')<=Math.min(width-60,268));
+    assert.ok(page.singleImgH(ratio,'feed')<=219);
+    assert.ok(page.singleImgH(ratio,'comment')<=125);
+  }
+});
+test('shared pages display source, title, description and preview image with safe fallback',()=>{
+  const {env}=detailFixture();
+  const p=env.toPostUi({content:'word',linkInfo:{title:'example',description:'summary',linkUrl:'https://example.org/page',pictureUrl:'https://example.org/a.jpg'}});
+  assert.deepEqual([p.linkSource,p.linkTitle,p.linkImage,p.linkDescription],['example.org','example','https://example.org/a.jpg','summary']);
+  assert.equal(env.toPostUi({content:'链接 https://example.org/page。'}).linkUrl,'https://example.org/page');
+  assert.equal(env.toPostUi({linkInfo:{linkUrl:'javascript:bad'}}).linkUrl,'');
+});
+test('video source selection and playback fallback accept web media only',()=>{
+  const {env}=detailFixture();
+  for(const name of ['playUrl','mediaUrl','videoUrl','url','mp4Url','hlsUrl']){
+    assert.equal(env.toPostUi({video:{[name]:'https://test.invalid/a.mp4'}}).videoUrl,'https://test.invalid/a.mp4');
+  }
+  assert.equal(env.toPostUi({video:{url:'file:///private'}}).videoUrl,'');
+  assert.equal(env.toPostUi({content:'https://test.invalid/a.mp4?query=1'}).hasVideo,true);
+});
+test('closing video preview ignores slow detail response',async()=>{
+  const {page,api}=detailFixture();
+  let finish;
+  page.videoRequest=0;
+  api.getPostDetail=()=>new Promise(resolve=>finish=resolve);
+  const wait=page.previewVideo({id:'v'});
+  page.closeVideo();
+  finish({id:'v',videoUrl:'https://example.org/first.mp4'});
+  await wait;
+  assert.equal(page.videoOpen,false);
+  assert.equal(page.videoSource,'');
+});
+test('media grid keeps thumbnails aligned without replacing gallery originals',()=>{
+  const {env}=detailFixture();
+  const pictures=[{picUrl:'large',middlePicUrl:'https://e.org/m',smallPicUrl:'https://e.org/s'}, {},{picUrl:'second'}];
+  const post=env.toPostUi({pictures});
+  assert.deepEqual([...post.imageUrls],['large','second']);
+  assert.deepEqual([...post.thumbnailUrls],['https://e.org/s','second']);
+  assert.equal(env.toPostUi({pictures:pictures.slice(0,1)}).thumbnailUrls[0],'https://e.org/m');
+  assert.equal(env.toPostUi({video:{url:{}}}).videoUrl,'');
+});
+test('video timeout releases loading and cannot replace a later player',async()=>{
+  const {page,api,frames}=detailFixture();
+  let resolve;
+  page.videoRequest=0;
+  api.getPostDetail=()=>new Promise(r=>resolve=r);
+  const request=page.previewVideo({id:'one'});
+  frames[0]();
+  assert.match(page.videoError,/超时/);
+  page.closeVideo();
+  await page.previewVideo({id:'two',videoUrl:'https://example.org/two.mp4'});
+  resolve({id:'one',videoUrl:'https://example.org/one.mp4'});
+  await request;
+  frames[0]();
+  assert.equal(page.videoSource,'https://example.org/two.mp4');
+  assert.equal(page.videoError,'');
+});
+test('lazy row identity follows media and text changes but survives page append',()=>{
+  const data=index.slice(index.indexOf('class PostDataSource'),index.indexOf('@Entry'));
+  const rows=runInNewContext(stripTypeScriptTypes(data+'\nnew PostDataSource()'));
+  rows.setItems([{id:'a',linkTitle:'first'}]);
+  const key=rows.key('a');
+  rows.setItems([{id:'a',linkTitle:'first'},{id:'b'}]);
+  assert.equal(rows.key('a'),key);
+  rows.setItems([{id:'a',linkTitle:'corrected'}]);
+  assert.notEqual(rows.key('a'),key);
+});
+test('story list deduplicates users, tolerates missing rows and limits concurrency',async()=>{
+  const svc=runInNewContext(stripTypeScriptTypes('class Service {\n'+method(service,'readStoryGroup')+'\n'+method(service,'getFollowingStories')+'\n}\nnew Service()'),{
+    http:{RequestMethod:{GET:1}},toStoryGroupUi:user=>({latestAt:'2026-01-01',name:user.username})
+  });
+  let pending=0,max=0,n=0;
+  Object.assign(svc,{authed:async()=>({}),parseObject(){},ensureOk(){},
+    extractObjectList:()=>['a','a','b','c','d','e',''].map(username=>({user:{username}})),
+    async getUserStories(username){n++;max=Math.max(max,++pending);await Promise.resolve();pending--;if(username==='c')throw Error();return [{}];}});
+  const groups=await svc.getFollowingStories();
+  assert.equal(groups.length,4);assert.equal(n,5);assert.equal(max,3);
 });

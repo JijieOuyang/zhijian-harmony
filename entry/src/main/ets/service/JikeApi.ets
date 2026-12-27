@@ -823,30 +823,35 @@ export class JikeApi {
 
   /* ------------------------------ 用户状态（Story） ------------------------------ */
 
+  private async readStoryGroup(user: ApiUser): Promise<StoryGroupUi | null> {
+    try {
+      const stories = await this.getUserStories(user.username ?? '');
+      return stories.length ? toStoryGroupUi(user, stories) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async getFollowingStories(): Promise<StoryGroupUi[]> {
     const response: RawResponse = await this.authed(http.RequestMethod.GET, '/1.0/stories/followingFeed', null);
     this.ensureOk(response);
     const root: Object = this.parseObject(response.text);
     const rawItems: Object[] = this.extractObjectList(root);
     const groups: StoryGroupUi[] = [];
+    const seen = new Set<string>();
+    const users: ApiUser[] = [];
     for (const item of rawItems) {
-      const rec: Record<string, Object> = item as Record<string, Object>;
-      const rawUser: Object = rec['user'];
-      if (rawUser === undefined || rawUser === null) {
-        continue;
-      }
-      const user: ApiUser = rawUser as ApiUser;
-      const username: string = user.username !== undefined && user.username !== null ? user.username : '';
-      if (username === '') {
-        continue;
-      }
-      try {
-        const stories: StoryUi[] = await this.getUserStories(username);
-        if (stories.length > 0) {
-          groups.push(toStoryGroupUi(user, stories));
-        }
-      } catch (err) {
-        // 单个用户状态读取失败时继续加载其他人的状态
+      const user = (item as Record<string, Object>)['user'] as ApiUser;
+      if (!user || !user.username || seen.has(user.username)) { continue; }
+      seen.add(user.username);
+      users.push(user);
+    }
+    // 接口会重复返回同一作者。每人只请求一次，每批最多并行三个请求。
+    for (let i = 0; i < users.length; i += 3) {
+      const batch = users.slice(i, i + 3).map((user: ApiUser) => this.readStoryGroup(user));
+      const results = await Promise.all(batch);
+      for (const group of results) {
+        if (group) { groups.push(group); }
       }
     }
     groups.sort((a: StoryGroupUi, b: StoryGroupUi): number => {

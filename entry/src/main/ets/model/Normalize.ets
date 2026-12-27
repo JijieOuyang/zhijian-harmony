@@ -19,7 +19,7 @@ import {
 import { formatRelativeTime } from '../util/TimeUtil';
 
 function textOr(value: string | undefined | null, fallback: string = ''): string {
-  if (value === undefined || value === null || value === '') {
+  if (typeof value !== 'string' || value === '') {
     return fallback;
   }
   return value;
@@ -141,6 +141,11 @@ export function isPostLike(post: ApiPost): boolean {
   return post.type === 'ORIGINAL_POST' || post.type === 'REPOST';
 }
 
+function webUrl(value: string | undefined): string {
+  if (typeof value !== 'string') { return ''; }
+  const url = value.trim();
+  return /^https?:\/\/[^\s/?#@\\]+(?:[/?#][^\s]*)?$/i.test(url) ? url : '';
+}
 export function toPostUi(post: ApiPost): PostUi {
   const type: string = textOr(post.type, 'ORIGINAL_POST');
   const content: string = textOr(post.content);
@@ -173,11 +178,15 @@ export function toPostUi(post: ApiPost): PostUi {
 
   const imageUrls: string[] = [];
   const imageAspects: number[] = [];
+  const thumbnailUrls: string[] = [];
   if (post.pictures !== undefined && post.pictures !== null) {
     for (const pic of post.pictures) {
       const url: string = pickImageUrl(pic);
       if (url !== '') {
         imageUrls.push(url);
+        const small = webUrl(pic.smallPicUrl) || webUrl(pic.thumbnailUrl);
+        const middle = webUrl(pic.middlePicUrl);
+        thumbnailUrls.push(post.pictures.length > 2 ? (small || middle || url) : (middle || url));
         let aspect: number = 0;
         if (pic.width !== undefined && pic.height !== undefined && pic.width > 0 && pic.height > 0) {
           aspect = pic.width / pic.height;
@@ -211,12 +220,16 @@ export function toPostUi(post: ApiPost): PostUi {
     pinned = true;
   }
 
-  let linkTitle: string = '';
-  let linkUrl: string = '';
-  if (post.linkInfo !== undefined && post.linkInfo !== null) {
-    linkTitle = textOr(post.linkInfo.title);
-    linkUrl = textOr(post.linkInfo.linkUrl);
-  }
+  const link = post.linkInfo ?? post.target?.linkInfo;
+  const media = post.video ?? post.target?.video;
+  const linkTitle = textOr(link?.title).trim();
+  const match = content.match(/https?:\/\/[^\s<>"，。；！、）】]+/i);
+  const explicitUrl = webUrl(link?.linkUrl) || webUrl(link?.url);
+  const linkUrl = explicitUrl || (!linkTitle && match ? webUrl(match[0].replace(/[.,;)]+$/, '')) : '');
+  const host = (linkUrl.split('/')[2] ?? '').split(/[?#]/)[0];
+  const videoUrl = webUrl(media?.playUrl) || webUrl(media?.videoUrl) || webUrl(media?.mediaUrl) ||
+    webUrl(media?.mp4Url) || webUrl(media?.url) || webUrl(media?.hlsUrl) ||
+    (/\.(mp4|m3u8|webm|m4v)(?:[?#]|$)/i.test(linkUrl) ? linkUrl : '');
 
   return {
     id: textOr(post.id),
@@ -235,11 +248,16 @@ export function toPostUi(post: ApiPost): PostUi {
     liked: post.liked === true,
     pinned: pinned,
     imageUrls: imageUrls,
+    thumbnailUrls: thumbnailUrls,
     imageAspects: imageAspects,
+    linkImage: webUrl(link?.pictureUrl) || webUrl(pickImageUrl(link?.image)),
+    linkSource: textOr(link?.source) || host,
+    linkDescription: textOr(link?.description) || textOr(link?.summary),
+    videoUrl: videoUrl,
     linkTitle: linkTitle,
     linkUrl: linkUrl,
-    hasVideo: post.video !== undefined && post.video !== null,
-    videoCover: pickImageUrl(post.video?.image),
+    hasVideo: !!media || !!videoUrl,
+    videoCover: pickImageUrl(media?.image) || webUrl(media?.coverUrl) || (videoUrl ? webUrl(link?.pictureUrl) : ''),
     targetId: textOr(post.target?.id),
     targetAuthorName: targetAuthorName,
     targetContent: targetContent,
