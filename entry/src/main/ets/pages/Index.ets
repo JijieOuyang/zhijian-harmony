@@ -2,8 +2,8 @@ import { AccentPicker, BranchBirds, paletteFor } from './Brand';
 import { abilityAccessCtrl, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { resourceManager } from '@kit.LocalizationKit';
-import { KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { FrameCallback, curves, KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -11,6 +11,14 @@ import { JikeApi } from '../service/JikeApi';
 import { toPostUi } from '../model/Normalize';
 import { CommentUi, FeedPage, NoticeUi, PostUi, StoryGroupUi, StoryUi, TopicUi, UserUi, VisitorRecordUi } from '../model/Models';
 
+class NextFrame extends FrameCallback {
+  private task: () => void;
+  constructor(task: () => void) {
+    super();
+    this.task = task;
+  }
+  onFrame(_time: number): void { this.task(); }
+}
 function emptyUserUi(): UserUi {
   return {
     id: '',
@@ -97,6 +105,9 @@ function copyPost(p: PostUi): PostUi {
     linkUrl: p.linkUrl,
     targetAuthorName: p.targetAuthorName,
     targetContent: p.targetContent,
+    hasVideo: p.hasVideo,
+    videoCover: p.videoCover,
+    targetId: p.targetId,
     targetImageUrls: p.targetImageUrls
   };
 }
@@ -141,6 +152,11 @@ class PostDataSource implements IDataSource {
     if (i >= 0) {
       this.listeners.splice(i, 1);
     }
+  }
+
+  changeItem(index: number, post: PostUi): void {
+    this.items[index] = post;
+    for (const listener of this.listeners) { listener.onDataChange(index); }
   }
 
   setItems(items: PostUi[]): void {
@@ -218,7 +234,21 @@ struct Index {
   private sessionEpoch: number = 0;
   private profileSeq: number = 0;
   private accountKey: string = '';
+  @State seenDiscover: boolean = false;
+  @State seenNotices: boolean = false;
+  @State seenMe: boolean = false;
+  @State feedRefreshing: boolean = false;
+  @State commentImage: string = '';
+  @State detailUnavailable: boolean = false;
+  private commentsSeq: number = 0;
+  private commentAnchor: number = 0;
+  private jumpRequested: boolean = false;
+  private previewSequence: number = 0;
   private preferencesReady: Promise<void> | null = null;
+  @State recentSearches: string[] = [];
+  @State bookmarks: PostUi[] = [];
+  @State libraryMode: string = '本机收藏';
+  private bookmarkWriting: boolean = false;
   @State searchCategory: number = 0;
   private resultScroller: Scroller = new Scroller();
 
@@ -308,7 +338,7 @@ struct Index {
   @State noticesError: string = '';
   @State noticesHasMore: boolean = false;
   @State unreadCount: number = 0;
-  @State noticeCategory: string = 'comment'; // comment / like / mention / follow
+  @State noticeCategory: string = 'all';
   private noticeCursor: Object | null = null;
   private noticeScroller: Scroller = new Scroller();
 
@@ -711,18 +741,18 @@ struct Index {
     if (!this.animEnabled) {
       return TransitionEffect.IDENTITY;
     }
-    return TransitionEffect.translate({ x: '100%' })
+    return TransitionEffect.translate({ x: 32 })
       .combine(TransitionEffect.OPACITY)
-      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 210, curve: Curve.FastOutSlowIn });
   }
 
   private slideYTransition(): TransitionEffect {
     if (!this.animEnabled) {
       return TransitionEffect.IDENTITY;
     }
-    return TransitionEffect.translate({ y: '100%' })
+    return TransitionEffect.translate({ y: 48 })
       .combine(TransitionEffect.OPACITY)
-      .animation({ duration: 240, curve: Curve.FastOutSlowIn });
+      .animation({ duration: 230, curve: Curve.FastOutSlowIn });
   }
 
   private tabTransition(): TransitionEffect {
@@ -1052,7 +1082,15 @@ struct Index {
     this.accountKey = '';
     this.preferencesReady = null;
     this.composePrefs = null;
+    this.commentImage = '';
+    this.seenDiscover = false;
+    this.seenNotices = false;
+    this.seenMe = false;
+    this.feedRefreshing = false;
     this.composeText = '';
+    this.recentSearches = [];
+    this.bookmarks = [];
+    this.bookmarkWriting = false;
     this.composeTopicId = '';
     this.composeTopicName = '';
     this.composeImages = [];
@@ -1105,7 +1143,7 @@ struct Index {
     this.thumbRects.clear();
     this.postCardHeights.clear();
     this.resumes = [];
-    this.noticeCategory = 'comment';
+    this.noticeCategory = 'all';
     await JikeApi.get().logout();
     this.detailReqSeq = this.detailReqSeq + 1;
     this.searchSeq = this.searchSeq + 1;
@@ -1687,62 +1725,32 @@ struct Index {
   }
 
   private syncFeedPost(post: PostUi): void {
-    const next: PostUi[] = [];
-    for (const item of this.feed) {
-      if (item.id === post.id) {
-        next.push(post);
-      } else {
-        next.push(item);
-      }
+    const feedIndex = this.feed.findIndex((p: PostUi) => p.id === post.id);
+    if (feedIndex >= 0) {
+      this.feed[feedIndex] = post;
+      this.feedSource.changeItem(feedIndex, post);
     }
-    this.feed = next;
-    this.feedSource.setItems(next);
-    const nextSearch: PostUi[] = [];
-    for (const item of this.searchPosts) {
-      if (item.id === post.id) {
-        nextSearch.push(post);
-      } else {
-        nextSearch.push(item);
-      }
+    const myPostsIndex = this.myPosts.findIndex((p: PostUi) => p.id === post.id);
+    if (myPostsIndex >= 0) {
+      this.myPosts[myPostsIndex] = post;
+      this.myPostsSource.changeItem(myPostsIndex, post);
     }
-    this.searchPosts = nextSearch;
-    const nextMine: PostUi[] = [];
-    for (const item of this.myPosts) {
-      if (item.id === post.id) {
-        nextMine.push(post);
-      } else {
-        nextMine.push(item);
-      }
+    const searchPostsIndex = this.searchPosts.findIndex((p: PostUi) => p.id === post.id);
+    if (searchPostsIndex >= 0) {
+      this.searchPosts[searchPostsIndex] = post;
     }
-    this.myPosts = nextMine;
-    this.myPostsSource.setItems(nextMine);
-    const nextDiscover: PostUi[] = [];
-    for (const item of this.discoverPosts) {
-      if (item.id === post.id) {
-        nextDiscover.push(post);
-      } else {
-        nextDiscover.push(item);
-      }
+    const discoverPostsIndex = this.discoverPosts.findIndex((p: PostUi) => p.id === post.id);
+    if (discoverPostsIndex >= 0) {
+      this.discoverPosts[discoverPostsIndex] = post;
     }
-    this.discoverPosts = nextDiscover;
-    const nextTopic: PostUi[] = [];
-    for (const item of this.topicPosts) {
-      if (item.id === post.id) {
-        nextTopic.push(post);
-      } else {
-        nextTopic.push(item);
-      }
+    const topicPostsIndex = this.topicPosts.findIndex((p: PostUi) => p.id === post.id);
+    if (topicPostsIndex >= 0) {
+      this.topicPosts[topicPostsIndex] = post;
     }
-    this.topicPosts = nextTopic;
-    const nextUserPosts: PostUi[] = [];
-    for (const item of this.userPosts) {
-      if (item.id === post.id) {
-        nextUserPosts.push(post);
-      } else {
-        nextUserPosts.push(item);
-      }
+    const userPostsIndex = this.userPosts.findIndex((p: PostUi) => p.id === post.id);
+    if (userPostsIndex >= 0) {
+      this.userPosts[userPostsIndex] = post;
     }
-    this.userPosts = nextUserPosts;
     if (this.detail.id === post.id) {
       this.detail = post;
     }
@@ -1750,7 +1758,7 @@ struct Index {
 
   /* ------------------------------ 动态详情 ------------------------------ */
 
-  private openDetail(item: PostUi, scope: string = 'feed'): void {
+  private openDetail(item: PostUi, scope: string = 'feed', toComments: boolean = false): void {
     if (item.id === '') {
       return;
     }
@@ -1759,6 +1767,10 @@ struct Index {
     this.rememberLayer('detail');
 
     this.detailReqSeq = this.detailReqSeq + 1;
+    this.commentImage = '';
+    this.detailUnavailable = false;
+    this.jumpRequested = toComments;
+    this.commentAnchor = 0;
     this.detail = item;
     this.detailExists = true;
     this.detailPostId = item.id;
@@ -1780,7 +1792,7 @@ struct Index {
       this.pushStack('detail');
     };
     if (this.animEnabled) {
-      this.getUIContext().animateTo({ duration: 280, curve: Curve.FastOutSlowIn }, showDetail);
+      this.getUIContext().animateTo({ duration: 210, curve: Curve.FastOutSlowIn }, showDetail);
     } else {
       showDetail();
     }
@@ -1788,47 +1800,83 @@ struct Index {
   }
 
   // 从通知等只有动态 id 的入口进入详情
-  private openDetailById(id: string): void {
+  private openDetailById(id: string, toComments: boolean = false): void {
     if (id === '') {
       this.toast('该通知没有可跳转的原动态');
       return;
     }
     const known: PostUi | null = this.findPostById(id);
     if (known !== null) {
-      this.openDetail(known, 'notice');
+      this.openDetail(known, 'notice', toComments);
       return;
     }
     const stub: PostUi = emptyPostUi();
     stub.id = id;
-    this.openDetail(stub, 'notice');
+    this.openDetail(stub, 'notice', toComments);
   }
 
   private async loadDetail(seq: number, keepComments: boolean = false): Promise<void> {
-    try {
-      const fresh: PostUi = await JikeApi.get().getPostDetail(this.detailPostId);
-      if (seq !== this.detailReqSeq) {
-        return;
+    const id = this.detailPostId;
+    // 转发和原帖不能共用原帖详情接口。
+    const comments = keepComments ? Promise.resolve() : this.reloadComments();
+    if (this.detail.type !== 'REPOST') {
+      try {
+        const fresh = await JikeApi.get().getPostDetail(id);
+        if (seq !== this.detailReqSeq) { return; }
+        if (fresh.id !== id) { throw new Error('动态不可用'); }
+        this.detailUnavailable = false;
+        this.detail = fresh;
+        this.syncFeedPost(fresh);
+      } catch (err) {
+        if (seq === this.detailReqSeq) { this.detailUnavailable = true; }
       }
-      this.detail = fresh;
-      this.syncFeedPost(fresh);
-    } catch (err) {
-      // 详情接口失败时保留列表中已有的内容
     }
-    if (seq !== this.detailReqSeq) {
-      return;
-    }
-    if (!keepComments) { await this.reloadComments(); }
-    if (seq === this.detailReqSeq) {
-      this.detailLoading = false;
+    await comments;
+    if (seq !== this.detailReqSeq) { return; }
+    this.detailLoading = false;
+    this.jumpToComments();
+  }
+
+  private jumpToComments(): void {
+    if (!this.jumpRequested || this.detailLoading) { return; }
+    const seq = this.detailReqSeq;
+    this.getUIContext().postFrameCallback(new NextFrame(() => {
+      if (!this.jumpRequested || seq !== this.detailReqSeq || this.commentAnchor <= 0 || this.screen !== 'detail') { return; }
+      this.jumpRequested = false;
+      this.detailScroller.scrollTo({ xOffset: 0, yOffset: this.commentAnchor,
+        animation: this.animEnabled ? { duration: 200, curve: Curve.FastOutSlowIn } : false });
+    }));
+  }
+
+  private commentType(): string {
+    return this.detail.type === 'REPOST' ? 'REPOST' : 'ORIGINAL_POST';
+  }
+
+  private async pickCommentImage(): Promise<void> {
+    if (this.commentSending) { return; }
+    const seq = this.detailReqSeq;
+    try {
+      const options = new photoAccessHelper.PhotoSelectOptions();
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      options.maxSelectNumber = 1;
+      const result = await new photoAccessHelper.PhotoViewPicker().select(options);
+      if (seq === this.detailReqSeq && result.photoUris.length > 0 && !this.commentSending) {
+        this.commentImage = result.photoUris[0];
+        this.toast('点缩略图可移除图片');
+      }
+    } catch (e) {
+      if (seq === this.detailReqSeq) { this.toast('未能选择图片'); }
     }
   }
 
   private async reloadComments(): Promise<void> {
     const seq: number = this.detailReqSeq;
     const postId: string = this.detailPostId;
+    const request = ++this.commentsSeq;
+    this.commentMoreLoading = false;
     try {
-      const page = await JikeApi.get().getComments(postId, null);
-      if (seq !== this.detailReqSeq) {
+      const page = await JikeApi.get().getComments(postId, null, this.commentType());
+      if (seq !== this.detailReqSeq || request !== this.commentsSeq) {
         return;
       }
       this.detailComments = page.comments;
@@ -1836,7 +1884,7 @@ struct Index {
       this.detailHasMoreComments = page.loadMoreKey !== null;
       this.detailCommentsError = false;
     } catch (err) {
-      if (seq !== this.detailReqSeq) {
+      if (seq !== this.detailReqSeq || request !== this.commentsSeq) {
         return;
       }
       // 刷新评论失败时保留已有评论；首次加载失败标记为错误态，与「暂无评论」区分
@@ -1853,11 +1901,13 @@ struct Index {
       return;
     }
     const seq: number = this.detailReqSeq;
+    const request = this.commentsSeq;
+    const cursor = this.commentCursor;
     const postId: string = this.detailPostId;
     this.commentMoreLoading = true;
     try {
-      const page = await JikeApi.get().getComments(postId, this.commentCursor);
-      if (seq !== this.detailReqSeq) {
+      const page = await JikeApi.get().getComments(postId, cursor, this.commentType());
+      if (seq !== this.detailReqSeq || request !== this.commentsSeq) {
         return;
       }
       const seen: Set<string> = new Set();
@@ -1877,14 +1927,15 @@ struct Index {
         }
       }
       this.detailComments = merged;
-      this.commentCursor = page.loadMoreKey;
-      this.detailHasMoreComments = page.loadMoreKey !== null;
+      this.detailHasMoreComments = page.loadMoreKey !== null && page.comments.length > 0 &&
+        JSON.stringify(page.loadMoreKey) !== JSON.stringify(cursor);
+      this.commentCursor = this.detailHasMoreComments ? page.loadMoreKey : null;
     } catch (err) {
-      if (seq === this.detailReqSeq) {
+      if (seq === this.detailReqSeq && request === this.commentsSeq) {
         this.toast('加载评论失败');
       }
     }
-    if (seq === this.detailReqSeq) {
+    if (seq === this.detailReqSeq && request === this.commentsSeq) {
       this.commentMoreLoading = false;
     }
   }
@@ -1940,6 +1991,11 @@ struct Index {
     }
     const latest: PostUi | null = this.findPostById(item.id);
     const cur: PostUi = latest !== null ? latest : item;
+    if (cur.type === 'REPOST') {
+      this.openWeb(this.webAddress(cur));
+      return;
+    }
+    const epoch = this.sessionEpoch;
     const wantLike: boolean = !cur.liked;
     this.postLikeBusyIds.add(cur.id);
     const optimistic: PostUi = copyPost(cur);
@@ -1951,8 +2007,10 @@ struct Index {
     this.syncFeedPost(optimistic);
     try {
       await JikeApi.get().likePost(cur.id, wantLike);
+      if (epoch !== this.sessionEpoch) { return; }
       this.toast(wantLike ? '已点赞' : '已取消点赞');
     } catch (err) {
+      if (epoch !== this.sessionEpoch) { return; }
       const now: PostUi | null = this.findPostById(cur.id);
       if (now !== null) {
         const reverted: PostUi = copyPost(now);
@@ -1980,6 +2038,8 @@ struct Index {
       }
       arr.push({
         id: cur.id,
+          imageUrls: cur.imageUrls,
+          replies: cur.replies,
         content: cur.content,
         timeText: cur.timeText,
         authorName: cur.authorName,
@@ -2011,7 +2071,7 @@ struct Index {
     this.commentLikeBusyIds.add(commentId);
     this.applyCommentLikeById(commentId, target);
     try {
-      await JikeApi.get().likeComment(commentId, target);
+      await JikeApi.get().likeComment(commentId, target, this.commentType());
     } catch (err) {
       if (seq !== this.detailReqSeq) { return; }
       this.applyCommentLikeById(commentId, !target);
@@ -2021,10 +2081,21 @@ struct Index {
     if (seq !== this.detailReqSeq) { return; }
     this.commentLikeBusyIds.delete(commentId);
   }
+  private replyTo(comment: CommentUi): void {
+    if (comment.id === '' || this.commentSending) { return; }
+    this.replyTargetId = comment.id;
+    this.replyTargetName = comment.authorName || '即友';
+    try {
+      this.getUIContext().getFocusController().requestFocus('comment-editor');
+    } catch (_) {
+      // 键盘尚未挂载时，保留回复目标，仍可手动点输入框。
+    }
+  }
   private async submitComment(): Promise<void> {
     const content: string = this.commentDraft.trim();
-    if (content === '') {
-      this.toast('请输入评论内容');
+    const image = this.commentImage;
+    if (content === '' && image === '') {
+      this.toast('请添加文字或图片');
       return;
     }
     if (this.commentSending) {
@@ -2037,9 +2108,17 @@ struct Index {
     this.blurInput();
     this.commentSending = true;
     try {
-      await JikeApi.get().addComment(postId, content, reply);
+      const keys: string[] = [];
+      if (image !== '') {
+        const key = await JikeApi.get().uploadImage(image);
+        if (seq !== this.detailReqSeq || postId !== this.detailPostId) { return; }
+        if (!key) { throw new Error('图片上传失败'); }
+        keys.push(key);
+      }
+      await JikeApi.get().addComment(postId, content, reply, keys, this.commentType());
       if (seq !== this.detailReqSeq || postId !== this.detailPostId) { return; }
-      if (draft === this.commentDraft && reply === this.replyTargetId) {
+      if (image === this.commentImage && draft === this.commentDraft && reply === this.replyTargetId) {
+        this.commentImage = '';
         this.commentDraft = '';
         this.replyTargetId = '';
         this.replyTargetName = '';
@@ -2070,6 +2149,17 @@ struct Index {
       return;
     }
     this.blurInput();
+    const url = /^https:\/\/web\.okjike\.com\/(originalPost|user|topic|repost)\/([a-z0-9_-]+)\/?(?:[?#].*)?$/i.exec(kw);
+    if (url) {
+      this.searchSeq++;
+      this.searching = false;
+      const kind = url[1].toLowerCase();
+      if (kind === 'originalpost') { this.openDetailById(url[2]); }
+      else if (kind === 'user') { this.openUser(url[2], '用户主页'); }
+      else if (kind === 'topic') { this.openTopic(url[2], '圈子'); }
+      else { this.openWeb('https://web.okjike.com/repost/' + url[2]); }
+      return;
+    }
     // 以最后一次输入为准：之前的请求即使晚返回也不会覆盖最新结果
     this.searchSeq = this.searchSeq + 1;
     const seq: number = this.searchSeq;
@@ -2085,6 +2175,9 @@ struct Index {
       const result = await JikeApi.get().search(kw);
       if (seq !== this.searchSeq) {
         return;
+      }
+      if (kw.length <= 72) {
+        this.saveSearches([kw].concat(this.recentSearches.filter((v: string) => v !== kw)).slice(0, 8));
       }
       this.searchPosts = result.posts;
       this.searchUsers = result.users;
@@ -2169,8 +2262,6 @@ struct Index {
       this.discoverLoading = true;
       this.discoverLoadingMore = false;
       this.discoverError = '';
-      this.discoverCursor = null;
-      this.discoverHasMore = true;
       try {
         this.discoverScroller.scrollToIndex(0, false);
       } catch (err) {
@@ -2319,6 +2410,7 @@ struct Index {
   /* ------------------------------ 通知 ------------------------------ */
 
   private filteredNotices(): NoticeUi[] {
+    if (this.noticeCategory === 'all') { return this.notices; }
     const list: NoticeUi[] = [];
     for (const n of this.notices) {
       if (n.kind === this.noticeCategory) {
@@ -2351,9 +2443,6 @@ struct Index {
     const epoch = this.sessionEpoch;
     this.noticesLoading = true;
     this.noticesError = '';
-    if (reset) {
-      this.noticeCursor = null;
-    }
     try {
       const page = await JikeApi.get().getNotifications(20, reset ? null : this.noticeCursor);
       if (epoch !== this.sessionEpoch) { return; }
@@ -2398,8 +2487,7 @@ struct Index {
       const count = await JikeApi.get().getUnreadCount();
       if (epoch === this.sessionEpoch) { this.unreadCount = count; }
     } catch (err) {
-      if (epoch !== this.sessionEpoch) { return; }
-      this.unreadCount = 0;
+      // 网络异常时保留上次成功读取的角标。
     }
   }
 
@@ -2855,8 +2943,35 @@ struct Index {
       const draftTid = await store.get('draft_topic_id', '');
       const draftTname = await store.get('draft_topic_name', '');
       const recent = await store.get('recent_topics', '');
+      const history = await store.get('searches_v1', '');
+      const saved = await store.get('bookmarks_v1', '');
       if (epoch !== this.sessionEpoch || key !== this.accountKey) { return; }
       this.composePrefs = store;
+      if (typeof history === 'string' && history) {
+        try {
+          const recentWords = JSON.parse(history) as string[];
+          if (Array.isArray(recentWords)) {
+            this.recentSearches = recentWords.filter((v: string) => typeof v === 'string' && v.length <= 72).slice(0, 8);
+          }
+        } catch (_) {}
+      }
+      if (Array.isArray(saved)) {
+        const rows: PostUi[] = [];
+        for (const value of saved as string[]) {
+          try {
+            const row = JSON.parse(value) as string[];
+            if (Array.isArray(row) && row.length === 4 && row.every((v: string) => typeof v === 'string') && row[0]) {
+              const item = emptyPostUi();
+              item.id = row[0];
+              item.type = row[1];
+              item.authorName = row[2];
+              item.content = row[3];
+              rows.push(item);
+            }
+          } catch (_) {}
+        }
+        this.bookmarks = rows;
+      }
       if (this.composeText === '' && typeof draftText === 'string') { this.composeText = draftText; }
       if (this.composeTopicId === '' && typeof draftTid === 'string' && draftTid !== '') {
         this.composeTopicId = draftTid;
@@ -3044,6 +3159,8 @@ struct Index {
       if (!duplicate) { return; }
       const post = this.detail;
       const draft = this.commentDraft;
+      const image = this.commentImage;
+      const unavailable = this.detailUnavailable;
       const reply = this.replyTargetId;
       const replyName = this.replyTargetName;
       const comments = this.detailComments;
@@ -3065,6 +3182,9 @@ struct Index {
         this.detailHasMoreComments = more;
         this.detailCommentsError = false;
         this.commentDraft = draft;
+        this.commentImage = image;
+        this.detailUnavailable = unavailable;
+        this.jumpRequested = false;
         this.replyTargetId = reply;
         this.replyTargetName = replyName;
         this.commentLikeBusyIds.clear();
@@ -3349,11 +3469,7 @@ struct Index {
       const page = this.userListKind === 'following'
         ? await JikeApi.get().getUserFollowingList(this.userListUsername, 20, reset ? null : this.userListCursor)
         : await JikeApi.get().getUserFollowerList(this.userListUsername, 20, reset ? null : this.userListCursor);
-      if (seq !== this.userListSeq) {
-        this.userListLoading = false;
-        this.userListLoadingMore = false;
-        return;
-      }
+      if (seq !== this.userListSeq) { return; }
       const merged: UserUi[] = reset ? [] : this.userListUsers.slice();
       const seen: Set<string> = new Set();
       if (!reset) {
@@ -3486,7 +3602,9 @@ struct Index {
   }
 
   private handleScreenBack(): void {
-    if (this.screen === 'detail') {
+    if (this.screen === 'library') {
+      this.closeTopLayer('library');
+    } else if (this.screen === 'detail') {
       this.closeDetail();
     } else if (this.screen === 'topic') {
       this.closeTopic();
@@ -3635,17 +3753,25 @@ struct Index {
         }
       }
     } else if (index === 1) {
+      this.seenDiscover = true;
+      if (wasActive === 1 && this.discoverPosts.length > 0) {
+        this.discoverScroller.scrollToIndex(0, this.animEnabled, ScrollAlign.START);
+      }
       // 首次进入「发现」时加载动态广场的随机板块/随机内容；之后可用页内「换一批」刷新
       if (!this.discoverLoaded && !this.discoverLoading) {
         this.loadDiscover(true);
       }
     } else if (index === 2) {
-      // 通知页已去掉刷新按钮：每次切到「通知」时静默刷新，已有列表先保留再替换
-      if (!this.noticesLoading) {
+      this.seenNotices = true;
+      if (wasActive === 2 && this.notices.length > 0) {
+        this.noticeScroller.scrollToIndex(0, this.animEnabled, ScrollAlign.START);
+      }
+      if (!this.noticesLoading && (wasActive === 2 || this.notices.length === 0 || this.unreadCount > 0)) {
         this.loadNotifications(true);
       }
     } else if (index === 3) {
-      this.refreshProfile();
+      this.seenMe = true;
+      if (wasActive === 3 || !this.profileLoaded) { this.refreshProfile(); }
     }
   }
 
@@ -3738,6 +3864,12 @@ struct Index {
             })
             .zIndex(this.screenStack.lastIndexOf('visitors') + 1)
           }
+      if (this.screenStack.indexOf('library') >= 0) {
+        Stack() { this.LibraryView() }
+          .width('100%').height('100%')
+          .onTouch((event: TouchEvent) => { event.stopPropagation(); })
+          .zIndex(this.screenStack.lastIndexOf('library') + 1)
+      }
 
           if (this.screenStack.indexOf('detail') >= 0) {
             Stack() {
@@ -4037,12 +4169,33 @@ struct Index {
         Stack() {
           if (this.activeTab === 0) {
             this.FeedView()
-          } else if (this.activeTab === 1) {
-            this.DiscoverView()
-          } else if (this.activeTab === 2) {
-            this.NoticeView()
-          } else {
-            this.MeView()
+          }
+          if (this.seenDiscover || this.activeTab === 1) {
+            Stack() { this.DiscoverView() }
+              .width('100%').height('100%')
+              .opacity(this.activeTab === 1 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
+              .zIndex(this.activeTab === 1 ? 1 : 0)
+              .hitTestBehavior(this.activeTab === 1 ? HitTestMode.Default : HitTestMode.None)
+              .accessibilityLevel(this.activeTab === 1 ? 'auto' : 'no-hide-descendants')
+          }
+          if (this.seenNotices || this.activeTab === 2) {
+            Stack() { this.NoticeView() }
+              .width('100%').height('100%')
+              .opacity(this.activeTab === 2 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
+              .zIndex(this.activeTab === 2 ? 1 : 0)
+              .hitTestBehavior(this.activeTab === 2 ? HitTestMode.Default : HitTestMode.None)
+              .accessibilityLevel(this.activeTab === 2 ? 'auto' : 'no-hide-descendants')
+          }
+          if (this.seenMe || this.activeTab === 3) {
+            Stack() { this.MeView() }
+              .width('100%').height('100%')
+              .opacity(this.activeTab === 3 ? 1 : 0)
+              .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
+              .zIndex(this.activeTab === 3 ? 1 : 0)
+              .hitTestBehavior(this.activeTab === 3 ? HitTestMode.Default : HitTestMode.None)
+              .accessibilityLevel(this.activeTab === 3 ? 'auto' : 'no-hide-descendants')
           }
         }
         .width('100%')
@@ -4441,6 +4594,7 @@ struct Index {
         .padding({ top: 86 })
         .justifyContent(FlexAlign.Center)
       } else {
+        Refresh({ refreshing: $$this.feedRefreshing }) {
         List({ space: 10, scroller: this.feedScroller }) {
           // 顶部占位 = 悬浮头部高度 68 + 上边距 10 + 间隔 8；首卡位于悬浮头部下方，滚动时卡片从悬浮板块下方穿过
           ListItem() {
@@ -4468,6 +4622,16 @@ struct Index {
         .onReachEnd(() => {
           if (!this.feedLoading && !this.feedMoreFailed && this.feedHasMore && this.feed.length > 0) {
             this.loadFeed(false);
+          }
+        })
+        }
+        .refreshOffset(114)
+        .onRefreshing(async () => {
+          const epoch = this.sessionEpoch;
+          try {
+            await Promise.all([this.loadFeed(true), this.loadStories(true)]);
+          } finally {
+            if (epoch === this.sessionEpoch) { this.feedRefreshing = false; }
           }
         })
       }
@@ -4676,6 +4840,119 @@ struct Index {
     }
   }
 
+  private async saveSearches(words: string[]): Promise<void> {
+    const store = this.composePrefs;
+    if (!store) { return; }
+    this.recentSearches = words;
+    try {
+      store.putSync('searches_v1', JSON.stringify(words));
+      await store.flush();
+    } catch (_) {
+      if (store === this.composePrefs) { this.toast('搜索历史未能保存'); }
+    }
+  }
+
+  private isSaved(id: string): boolean {
+    return this.bookmarks.some((p: PostUi) => p.id === id);
+  }
+
+  private async toggleBookmark(item: PostUi): Promise<void> {
+    if (this.bookmarkWriting || !item.id) { return; }
+    const store = this.composePrefs;
+    if (!store) { this.toast('账号数据尚未就绪'); return; }
+    const remove = this.isSaved(item.id);
+    const next = this.bookmarks.filter((p: PostUi) => p.id !== item.id);
+    if (!remove) {
+      if (next.length >= 100) { this.toast('已达到 100 条本机收藏上限'); return; }
+      next.unshift(item);
+    }
+    this.bookmarkWriting = true;
+    try {
+      const entries = next.map((p: PostUi) =>
+        JSON.stringify([p.id, p.type, p.authorName.slice(0, 48), (p.content || p.targetContent || p.linkTitle || '').slice(0, 120)]));
+      if (entries.length > 0) { store.putSync('bookmarks_v1', entries); }
+      else { store.deleteSync('bookmarks_v1'); }
+      await store.flush();
+      if (store !== this.composePrefs) { return; }
+      this.bookmarks = next;
+      this.toast(remove ? '已取消收藏' : '已加入本机收藏');
+    } catch (_) {
+      if (store === this.composePrefs) { this.toast('本机收藏保存失败'); }
+    } finally {
+      if (store === this.composePrefs) { this.bookmarkWriting = false; }
+    }
+  }
+
+  private webAddress(item: PostUi): string {
+    return 'https://web.okjike.com/' + (item.type === 'REPOST' ? 'repost/' : 'originalPost/') + encodeURIComponent(item.id);
+  }
+
+  private async copyText(value: string): Promise<void> {
+    if (!value) { return; }
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value));
+      this.toast('已复制');
+    } catch (_) { this.toast('复制失败'); }
+  }
+
+  private async openWeb(address: string): Promise<void> {
+    if (!/^https?:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/i.test(address)) {
+      this.toast('链接无效'); return;
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await ctx.openLink(address, { appLinkingOnly: false });
+    } catch (_) { this.toast('无法打开网页，可尝试复制链接'); }
+  }
+
+  @Builder
+  LinkCard(item: PostUi) {
+    if (item.hasVideo) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (item.videoCover) {
+          Image(item.videoCover).width('100%').height(166).objectFit(ImageFit.Cover)
+        }
+        Text('▶  在网页版播放').fontColor(Color.White).fontSize(14)
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 }).backgroundColor('#A6000000').borderRadius(20)
+      }.width('100%').padding(item.videoCover ? 0 : 10).margin({ top: 8 })
+        .clip(true).borderRadius(12).backgroundColor(this.accentSoftBg())
+        .onClick(() => { this.openWeb(this.webAddress(item)); })
+    }
+    if (item.linkTitle || item.linkUrl) {
+      Text(item.linkTitle || item.linkUrl).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontSize(14).fontColor(this.accentInk()).padding(10).borderRadius(10)
+        .margin({ top: 8 }).width('100%').backgroundColor(this.accentSoftBg())
+        .onClick(() => { this.openWeb(item.linkUrl); })
+        .bindContextMenu(this.LinkOptions(item.linkUrl), ResponseType.LongPress)
+    }
+  }
+
+  @Builder
+  LinkOptions(address: string) {
+    Menu() {
+      MenuItem({ content: '复制链接' }).onClick(() => { this.copyText(address); })
+    }
+  }
+
+  @Builder
+  ActionMenu(item: PostUi) {
+    Menu() {
+      MenuItem({ content: this.isSaved(item.id) ? '取消收藏' : '本机收藏' })
+        .onClick(() => { this.toggleBookmark(item); })
+      MenuItem({ content: '复制链接' }).onClick(() => { this.copyText(this.webAddress(item)); })
+      if (item.content && this.screen !== 'library') {
+        MenuItem({ content: '复制正文' }).onClick(() => { this.copyText(item.content); })
+      }
+      MenuItem({ content: '网页版查看' }).onClick(() => { this.openWeb(this.webAddress(item)); })
+    }
+  }
+
+  @Builder
+  PostActions(item: PostUi) {
+    Button('•••').width(38).height(36).fontSize(14).fontColor(this.tc('#666666'))
+      .backgroundColor(Color.Transparent).padding(0).accessibilityText('更多操作')
+      .bindMenu(this.ActionMenu(item))
+  }
   @Builder
   PostCard(item: PostUi, scope: string) {
     if (this.screen === 'detail' && this.detailSourceScope === scope && this.detailPostId === item.id && this.detailSourceHeight > 0) {
@@ -4736,6 +5013,7 @@ struct Index {
             .margin({ right: 6 })
         }
         Text(item.timeText).fontSize(12).fontColor(this.tc('#999999'))
+        this.PostActions(item)
       }
       .width('100%')
 
@@ -4750,7 +5028,7 @@ struct Index {
         this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope)
       }
 
-      if (item.targetContent !== '' || item.targetAuthorName !== '') {
+      if (item.targetId || item.targetContent !== '' || item.targetAuthorName !== '') {
         Column() {
           if (item.targetAuthorName !== '') {
             Text('转发自 ' + item.targetAuthorName).fontSize(12).fontColor(this.tc('#888888'))
@@ -4760,16 +5038,16 @@ struct Index {
               .fontSize(13).lineHeight(20).fontColor(this.tc('#555555')).margin({ top: 4 }).width('100%')
               .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
           }
+          if (item.targetId) {
+            Text('查看原动态').fontSize(13).fontColor(this.accentInk()).padding({ top: 6, bottom: 4 })
+              .onClick(() => { this.openDetailById(item.targetId ?? ''); })
+          }
         }
         .width('100%').padding(10).margin({ top: 8 }).backgroundColor(this.pc('#F4F4F6', '#2C2C2E')).borderRadius(8)
         .alignItems(HorizontalAlign.Start)
       }
 
-      if (item.linkTitle !== '') {
-        Text('链接：' + item.linkTitle)
-          .fontSize(12).fontColor(this.accentInk()).margin({ top: 6 }).width('100%')
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
+      this.LinkCard(item)
 
       Row() {
         Row({ space: 6 }) {
@@ -4789,6 +5067,8 @@ struct Index {
         }
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
+        .padding({ top: 6, bottom: 6 }).accessibilityText('查看评论')
+        .onClick(() => { this.openDetail(item, scope, true); })
         Row({ space: 6 }) {
           this.LineIcon('repost', 20, this.tc('#888888'))
           Text(String(item.repostCount)).fontSize(13).fontColor(this.tc('#888888'))
@@ -4850,6 +5130,8 @@ struct Index {
         .onClick(() => {
           this.handleScreenBack();
         })
+        Blank()
+        this.PostActions(this.detail)
       }
       .width('92%')
       .margin({ top: 10, bottom: 6 })
@@ -4904,19 +5186,33 @@ struct Index {
                     .margin({ right: 6 })
                 }
                 Text(this.detail.timeText).fontSize(12).fontColor(this.tc('#999999'))
+                .onClick(() => {
+                  const time = Date.parse(this.detail.createdAt);
+                  if (!isNaN(time)) { this.toast(new Date(time).toLocaleString()); }
+                })
               }
               .width('100%')
 
+              if (this.detailUnavailable) {
+                Text('动态详情暂不可用，点此重试').fontSize(13).fontColor(this.accentInk()).padding(10)
+                  .onClick(() => {
+                    if (this.detailLoading) { return; }
+                    this.detailLoading = true;
+                    this.loadDetail(this.detailReqSeq, this.detailComments.length > 0);
+                  })
+              }
               if (this.detail.content !== '') {
                 Text(this.detail.content).fontSize(16).lineHeight(24).margin({ top: 12 }).width('100%')
                   .fontColor(this.tc('#111111'))
+                  .copyOption(CopyOptions.LocalDevice)
               }
 
+              this.LinkCard(this.detail)
               if (this.detail.imageUrls.length > 0) {
                 this.ImageGrid(this.detail.imageUrls, this.detail.imageAspects, 'detail_' + this.detail.id, 'detail')
               }
 
-              if (this.detail.targetContent !== '' || this.detail.targetAuthorName !== '') {
+              if (this.detail.targetId || this.detail.targetImageUrls.length > 0 || this.detail.targetContent !== '' || this.detail.targetAuthorName !== '') {
                 Column() {
                   if (this.detail.targetAuthorName !== '') {
                     Text('转发自 ' + this.detail.targetAuthorName).fontSize(12).fontColor(this.tc('#888888'))
@@ -4950,6 +5246,10 @@ struct Index {
                     }
                     .margin({ top: 6 })
                   }
+                  if (this.detail.targetId && this.detail.targetId !== this.detail.id) {
+                    Text('查看原动态').fontSize(14).fontColor(this.accentInk()).padding(6)
+                      .onClick(() => { this.openDetailById(this.detail.targetId ?? ''); })
+                  }
                 }
                 .width('100%').padding(12).margin({ top: 10 }).backgroundColor(this.pc('#F1F1F3', '#2C2C2E')).borderRadius(8)
                 .alignItems(HorizontalAlign.Start)
@@ -4974,6 +5274,8 @@ struct Index {
                 }
                 .layoutWeight(1)
                 .justifyContent(FlexAlign.Center)
+                .padding({ top: 6, bottom: 6 }).accessibilityText('定位评论区')
+                .onClick(() => { this.jumpRequested = true; this.jumpToComments(); })
                 Row({ space: 6 }) {
                   this.LineIcon('repost', 20, this.tc('#999999'))
                   Text(String(this.detail.repostCount)).fontSize(13).fontColor(this.tc('#999999'))
@@ -5004,8 +5306,12 @@ struct Index {
                   Text('评论加载失败，请检查网络').fontSize(13).fontColor(this.tc('#999999'))
                   Text('点击重试').fontSize(13).fontColor(this.accentInk()).margin({ top: 6 })
                     .onClick(() => {
-                      this.detailCommentsError = false;
-                      this.reloadComments();
+                      if (this.detailLoading) { return; }
+                      this.detailLoading = true;
+                      const seq = this.detailReqSeq;
+                      this.reloadComments().then(() => {
+                        if (seq === this.detailReqSeq) { this.detailLoading = false; }
+                      });
                     })
                 }
                 .width('100%')
@@ -5016,17 +5322,46 @@ struct Index {
               } else {
                 ForEach(this.detailComments, (c: CommentUi) => {
                   Row() {
-                    this.UserAvatar(c.authorAvatar, c.authorName, 30)
+                    Stack() { this.UserAvatar(c.authorAvatar, c.authorName, 30) }
+                      .accessibilityText('用户主页')
+                      .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
                     Column() {
                       Row() {
                         Text(c.authorName).fontSize(13).fontWeight(FontWeight.Medium)
                           .fontColor(this.tc('#111111'))
+                          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: '52%' })
+                          .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
+                        if (c.authorUsername !== '' && c.authorUsername === this.detail.authorUsername) {
+                          Text('作者').fontSize(11).fontColor(this.accentInk()).margin({ left: 5 })
+                            .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(6).backgroundColor(this.accentSoftBg())
+                        }
                         Blank()
                         Text(c.timeText).fontSize(11).fontColor(this.tc('#999999'))
                       }
                       .width('100%')
-                      Text(c.content).fontSize(14).margin({ top: 4 }).width('100%')
-                        .fontColor(this.tc('#111111'))
+                      if (c.content !== '') {
+                        Text(c.content).fontSize(14).margin({ top: 4 }).width('100%')
+                          .fontColor(this.tc('#111111')).copyOption(CopyOptions.LocalDevice)
+                      }
+                      if (c.imageUrls.length > 0) {
+                        this.ImageGrid(c.imageUrls, [], c.id, 'comment')
+                      }
+                      if (c.replies.length > 0) {
+                        Column({ space: 6 }) {
+                          ForEach(c.replies, (r: CommentUi) => {
+                            Text() {
+                              Span(r.authorName + (r.authorUsername !== '' && r.authorUsername === this.detail.authorUsername ? ' · 作者' : '') + '  ')
+                                .fontColor(this.accentInk()).onClick(() => { this.openUser(r.authorUsername, r.authorName); })
+                              Span(r.content).fontColor(this.tc('#444444'))
+                            }.fontSize(13).width('100%').onClick(() => { this.replyTo(r); })
+                            if (r.imageUrls.length > 0) {
+                              this.ImageGrid(r.imageUrls, [], r.id, 'reply')
+                            }
+                          }, (r: CommentUi) => r.id)
+                        }.padding(8).width('100%').margin({ top: 6 }).borderRadius(8)
+                          .backgroundColor(this.pc('#F5F6F8', '#2C2C2E'))
+                      }
                     }
                     .layoutWeight(1)
                     .margin({ left: 8 })
@@ -5052,10 +5387,9 @@ struct Index {
                   .border({ width: { bottom: 0.5 }, color: this.pc('#EEEEEE', '#3A3A3C') })
                   .alignItems(VerticalAlign.Top)
                   .onClick(() => {
-                    this.replyTargetId = c.id;
-                    this.replyTargetName = c.authorName === '' ? '即友' : c.authorName;
+                    this.replyTo(c);
                   })
-                }, (c: CommentUi) => c.id + '_' + c.liked + '_' + c.likeCount)
+                }, (c: CommentUi) => this.commentsSeq + '_' + c.id + '_' + c.liked + '_' + c.likeCount)
                 if (this.detailHasMoreComments) {
                   Text(this.commentMoreLoading ? '加载评论中…' : '加载更多评论')
                     .fontSize(13).fontColor(this.accentInk()).padding(8)
@@ -5074,6 +5408,10 @@ struct Index {
             .border({ width: 0, color: this.cardBorder() })
             .borderRadius(14)
             .shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
+            .onAreaChange((_old: Area, area: Area) => {
+              this.commentAnchor = this.areaNumber(area.position.y ?? 0);
+              this.jumpToComments();
+            })
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 4 })
@@ -5097,7 +5435,18 @@ struct Index {
             .margin({ bottom: 6 })
           }
           Row() {
+            if (this.commentImage !== '') {
+              Image(this.commentImage).width(38).height(38).borderRadius(8).objectFit(ImageFit.Cover)
+                .margin({ right: 8 }).accessibilityText('移除评论图片')
+                .onClick(() => { if (!this.commentSending) { this.commentImage = ''; } })
+            } else {
+              Button('+').type(ButtonType.Circle).width(38).height(38).fontSize(22)
+                .fontColor(this.accentInk()).backgroundColor(this.accentSoftBg()).margin({ right: 8 })
+                .accessibilityText('添加评论图片').enabled(!this.commentSending)
+                .onClick(() => { this.pickCommentImage(); })
+            }
             TextInput({ placeholder: this.replyTargetId !== '' ? '回复 @' + this.replyTargetName + '…' : '写评论…', text: this.commentDraft })
+              .id('comment-editor')
               .layoutWeight(1)
               .height(40)
               .maxLength(500)
@@ -5117,7 +5466,7 @@ struct Index {
               .margin({ left: 8 })
               .backgroundColor(this.accentBg())
               .fontColor(this.onAccent())
-              .enabled(!this.commentSending)
+              .enabled(!this.commentSending && (this.commentDraft.trim() !== '' || this.commentImage !== ''))
               .onClick(() => {
                 this.submitComment();
               })
@@ -5497,16 +5846,22 @@ struct Index {
               }
               .layoutWeight(1)
               .height('100%')
-              .onClick(() => {
-                this.prevStory();
-              })
+          .gesture(GestureGroup(GestureMode.Exclusive,
+            TapGesture({ count: 2 }).onAction(() => {
+              if (!this.activeStory().liked) { this.toggleStoryLike(); }
+            }),
+            TapGesture().onAction(() => { this.prevStory(); })
+          ))
               Row() {
               }
               .layoutWeight(1)
               .height('100%')
-              .onClick(() => {
-                this.nextStory();
-              })
+          .gesture(GestureGroup(GestureMode.Exclusive,
+            TapGesture({ count: 2 }).onAction(() => {
+              if (!this.activeStory().liked) { this.toggleStoryLike(); }
+            }),
+            TapGesture().onAction(() => { this.nextStory(); })
+          ))
             }
             .width('100%')
             .height('100%')
@@ -6253,7 +6608,8 @@ struct Index {
         .onClick(() => {
           this.closeSearch();
         })
-        TextInput({ placeholder: '搜索动态 / 用户 / 圈子', text: this.keyword })
+        Search({ placeholder: '搜索动态 / 用户 / 圈子', value: this.keyword })
+          .cancelButton({ style: CancelButtonStyle.INPUT })
           .layoutWeight(1)
           .height(40)
           .fontColor(this.tc('#111111'))
@@ -6312,7 +6668,23 @@ struct Index {
       } else if (this.searchError !== '') {
         Text(this.searchError).fontSize(13).fontColor(this.tc('#D93025')).padding(16)
       } else if (!this.searchDone) {
-        Text('输入关键词，搜索动态、用户和圈子').fontSize(12).fontColor(this.tc('#999999')).padding(24)
+        if (this.recentSearches.length > 0) {
+          Row() {
+            Text('最近搜索').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
+            Blank()
+            Text('清空').fontSize(14).fontColor(this.accentInk()).padding(10)
+              .onClick(() => { this.saveSearches([]); })
+          }.width('100%').padding({ left: 16, right: 6, top: 10 })
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.recentSearches, (word: string) => {
+              Button(word).fontSize(14).height(36).margin({ right: 8, bottom: 8 }).constraintSize({ maxWidth: '98%' })
+                .fontColor(this.tc('#333333')).backgroundColor(this.cardBg())
+                .onClick(() => { this.keyword = word; this.doSearch(); })
+            }, (word: string) => word)
+          }.padding({ left: 14, right: 14 }).width('100%')
+        } else {
+          Text('输入关键词，或粘贴网页版动态、用户和圈子链接').fontSize(12).fontColor(this.tc('#999999')).padding(24)
+        }
       } else {
         Scroll(this.resultScroller) {
           Column() {
@@ -6707,6 +7079,7 @@ struct Index {
     .transition(this.slideXTransition())
   }
   private noticeEmptyText(): string {
+    if (this.noticeCategory === 'all') { return '暂无通知'; }
     if (this.noticeCategory === 'comment') {
       return '暂无评论和回复';
     }
@@ -6748,10 +7121,11 @@ struct Index {
     Column() {
       // 四类通知：评论与回复 / 赞和收藏 / @我的 / 新增关注
       Row() {
-        this.NoticeTabItem('评论与回复', 'comment')
+        this.NoticeTabItem('全部', 'all')
+        this.NoticeTabItem('评论', 'comment')
         this.NoticeTabItem('赞和收藏', 'like')
         this.NoticeTabItem('@我的', 'mention')
-        this.NoticeTabItem('新增关注', 'follow')
+        this.NoticeTabItem('关注', 'follow')
       }
       .width('100%')
       .padding({ left: 8, right: 8, top: 6 })
@@ -6807,13 +7181,16 @@ struct Index {
             ListItem() {
               Column() {
                 Row() {
-                  this.UserAvatar(n.actorAvatar, n.actorName === '' ? '即友' : n.actorName, 36)
+                Stack() { this.UserAvatar(n.actorAvatar, n.actorName === '' ? '即友' : n.actorName, 36) }
+                  .accessibilityText('用户主页')
+                  .onClick(() => { this.openUser(n.actorUsername, n.actorName); })
                   Column() {
                     Row() {
                       Text(n.actorName === '' ? '即友' : n.actorName).fontSize(14).fontWeight(FontWeight.Medium)
                         .fontColor(this.tc('#111111'))
                         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                         .constraintSize({ maxWidth: 128 })
+                      .onClick(() => { this.openUser(n.actorUsername, n.actorName); })
                       Text(n.actionText).fontSize(13).fontColor(this.tc('#666666')).margin({ left: 6 })
                         .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                       Text(n.timeText).fontSize(11).fontColor(this.tc('#999999')).margin({ left: 6 })
@@ -6822,7 +7199,7 @@ struct Index {
                     if (n.text !== '') {
                       Text(n.text)
                         .fontSize(13).fontColor(this.tc('#444444')).margin({ top: 4 }).width('100%')
-                        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .copyOption(CopyOptions.LocalDevice)
                     }
                     if (n.targetId !== '' || n.targetText !== '' || n.targetImageUrl !== '') {
                       // 点赞 / 评论 / 提到等消息下方：相关动态的缩略图 + 部分文字预览
@@ -6868,7 +7245,7 @@ struct Index {
                       .borderRadius(10)
                       .alignItems(VerticalAlign.Center)
                       .onClick(() => {
-                        this.openDetailById(n.targetId);
+                        this.openDetailById(n.targetId, n.kind === 'comment' || n.isMention);
                       })
                     }
                   }
@@ -7077,7 +7454,7 @@ struct Index {
             Row({ space: 12 }) {
               Image($r('app.media.icon')).width(48).height(48).borderRadius(14)
               Column({ space: 4 }) {
-                Text('枝间  v1.3.1').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                Text('枝间  v1.4.0').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
                 Text('在枝间，听见彼此。').fontSize(12).fontColor(this.accentInk())
               }.alignItems(HorizontalAlign.Start)
             }.width('100%').margin({ top: 12 })
@@ -7673,6 +8050,104 @@ struct Index {
     .transition(this.slideXTransition())
   }
 
+  private albumUrls(): string[] {
+    const urls: string[] = [];
+    for (const post of this.myPosts) {
+      for (const url of post.imageUrls) { if (url) { urls.push(url); } }
+    }
+    return urls;
+  }
+
+  private personalTopics(): TopicUi[] {
+    const topics = this.recentTopics.slice();
+    const seen = new Set<string>(topics.map((t: TopicUi) => t.id));
+    for (const post of this.myPosts) {
+      if (post.topicId && post.topicName && !seen.has(post.topicId)) {
+        seen.add(post.topicId);
+        topics.push({ id: post.topicId, content: post.topicName, briefIntro: '', followersCount: 0, postsCount: 0 });
+      }
+    }
+    return topics;
+  }
+
+  @Builder
+  AlbumGrid(urls: string[]) {
+    if (!urls.length) {
+      Text(this.myPostsLoading ? '正在加载…' : '已加载的动态中没有图片').fontColor(this.tc('#888888')).padding(24)
+    } else {
+      Grid() {
+        ForEach(urls, (url: string, i: number) => {
+          GridItem() {
+            Image(url).width('100%').aspectRatio(1).objectFit(ImageFit.Cover).borderRadius(8)
+              .opacity(this.previewOpen && this.previewKey === this.imgKey('album', 'mine', i) ? 0 : 1)
+              .onClick((event: ClickEvent) => {
+                this.openFromThumb(url, this.imgKey('album', 'mine', i), event, urls, i, 'album_mine');
+              })
+          }
+        }, (url: string, i: number) => String(i) + url)
+      }.columnsTemplate('1fr 1fr 1fr').columnsGap(4).rowsGap(4).layoutWeight(1).cachedCount(1)
+    }
+  }
+
+  @Builder
+  LibraryView() {
+    Column({ space: 10 }) {
+      Row() {
+        Button('返回').height(40).fontSize(14).fontColor(this.accentInk()).backgroundColor(this.accentSoftBg())
+          .onClick(() => { this.handleScreenBack(); })
+        Text(this.libraryMode).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ left: 12 })
+        Blank()
+      }.width('100%')
+      if (this.libraryMode === '本机收藏') {
+        Text('仅保存在当前设备和账号下，最多 100 条').fontSize(13).fontColor(this.tc('#888888')).width('100%')
+        if (!this.bookmarks.length) {
+          Text('暂无收藏，点击动态右上角的 ••• 即可收藏').fontSize(14).fontColor(this.tc('#888888')).padding(22)
+        }
+        List({ space: 8 }) {
+          ForEach(this.bookmarks, (item: PostUi) => {
+            ListItem() {
+              Row() {
+                Column({ space: 6 }) {
+                  Text(item.authorName || '动态').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
+                  Text(item.content || item.targetContent || item.linkTitle || '图片动态').fontSize(14).maxLines(3)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.tc('#555555'))
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  .onClick(() => {
+                    if (item.type === 'REPOST') { this.openWeb(this.webAddress(item)); }
+                    else { this.openDetailById(item.id); }
+                  })
+                this.PostActions(item)
+              }.width('100%').padding(14).borderRadius(14).backgroundColor(this.cardBg())
+            }
+          }, (item: PostUi) => item.id)
+        }.layoutWeight(1).width('100%')
+      } else {
+        if (this.libraryMode === '相册') {
+          Text('来自我的动态，点开图片可左右切换').fontSize(13).fontColor(this.tc('#888888')).width('100%')
+          this.AlbumGrid(this.albumUrls())
+        } else {
+          Text('来自近期选过的圈子和我的动态').fontSize(13).fontColor(this.tc('#888888')).width('100%')
+          if (!this.personalTopics().length) {
+            Text('暂无常用圈子').fontSize(14).fontColor(this.tc('#888888')).padding(22)
+          }
+          List({ space: 8 }) {
+            ForEach(this.personalTopics(), (topic: TopicUi) => {
+              ListItem() {
+                Text(topic.content).width('100%').fontSize(16).padding(16).borderRadius(12)
+                  .fontColor(this.tc('#111111')).backgroundColor(this.cardBg())
+                  .onClick(() => { this.openTopic(topic.id, topic.content); })
+              }
+            }, (topic: TopicUi) => topic.id)
+          }.width('100%').layoutWeight(1)
+        }
+        if (this.myPostsHasMore) {
+          Button(this.myPostsLoadingMore ? '加载中…' : '加载更早的动态').fontColor(this.accentInk())
+            .backgroundColor(this.accentSoftBg()).enabled(!this.myPostsLoading && !this.myPostsLoadingMore)
+            .onClick(() => { this.loadMoreMyPosts(); })
+        }
+      }
+    }.width('100%').height('100%').padding(14).backgroundColor(this.pageBg()).transition(this.slideXTransition())
+  }
   @Builder
   MeView() {
     List() {
@@ -7785,6 +8260,17 @@ struct Index {
             .margin({ top: 16 })
           }
 
+          Row({ space: 5 }) {
+            ForEach(['本机收藏', '相册', '常用圈子', '网页版'], (title: string) => {
+              Button(title).layoutWeight(1).height(38).fontSize(13).padding(0).borderRadius(12)
+                .backgroundColor(this.accentSoftBg()).fontColor(this.accentInk())
+                .onClick(() => {
+                  if (title === '网页版') { this.openWeb('https://web.okjike.com/'); return; }
+                  this.libraryMode = title;
+                  this.pushStack('library');
+                })
+            }, (title: string) => title)
+          }.width('100%').margin({ top: 16 })
           // 我的动态：首屏 20 条 + 触底分页 + 本地缓存
           Column() {
             Row() {
@@ -7943,9 +8429,9 @@ struct Index {
     this.backdropAlpha = 0;
     this.previewOpen = true;
     this.updateSystemBars();
-    // 先让大图在缩略图位置渲染一帧，再动画放大到全屏；期间缩略图隐藏，不会出现原图/缩略图重叠
-    setTimeout(() => {
-      if (!this.previewOpen || this.previewClosing) {
+    const sequence = ++this.previewSequence;
+    this.getUIContext().postFrameCallback(new NextFrame(() => {
+      if (!this.previewOpen || this.previewClosing || this.previewSequence !== sequence) {
         return;
       }
       this.getUIContext().animateTo({ duration: this.animEnabled ? 220 : 0, curve: Curve.FastOutSlowIn }, () => {
@@ -7954,11 +8440,11 @@ struct Index {
         this.viewerX = 0;
         this.viewerY = 0;
       });
-    }, this.animEnabled ? 16 : 0);
+    }));
   }
 
   private resetPreviewSwipe(): void {
-    this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: Curve.FastOutSlowIn }, () => {
+    this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: curves.interpolatingSpring(0, 1, 430, 38) }, () => {
       this.previewSwipeY = 0;
     });
   }

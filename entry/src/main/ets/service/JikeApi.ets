@@ -672,9 +672,9 @@ export class JikeApi {
     return { comments: comments, loadMoreKey: this.extractLoadMoreKey(root) };
   }
 
-  async getComments(postId: string, loadMoreKey: Object | null = null): Promise<CommentPage> {
+  async getComments(postId: string, loadMoreKey: Object | null = null, targetType: string = 'ORIGINAL_POST'): Promise<CommentPage> {
     const body: Record<string, Object> = {
-      'targetType': 'ORIGINAL_POST',
+      'targetType': targetType,
       'targetId': postId,
       'order': 'LIKES',
       'limit': 20
@@ -701,9 +701,9 @@ export class JikeApi {
   }
 
   // 评论点赞 / 取消点赞：POST /1.0/comments/like|unlike { targetType, id: commentId }
-  async likeComment(commentId: string, like: boolean): Promise<void> {
+  async likeComment(commentId: string, like: boolean, targetType: string = 'ORIGINAL_POST'): Promise<void> {
     const path: string = like ? '/1.0/comments/like' : '/1.0/comments/unlike';
-    const body: Record<string, Object> = { 'targetType': 'ORIGINAL_POST', 'id': commentId };
+    const body: Record<string, Object> = { 'targetType': targetType, 'id': commentId };
     const response: RawResponse = await this.authed(http.RequestMethod.POST, path, body);
     this.ensureOk(response);
   }
@@ -733,14 +733,13 @@ export class JikeApi {
     this.ensureOk(response);
   }
 
-  async addComment(postId: string, content: string, replyToCommentId: string = ''): Promise<void> {
-    const emptyKeys: string[] = [];
+  async addComment(postId: string, content: string, replyToCommentId: string = '', pictureKeys: string[] = [], targetType: string = 'ORIGINAL_POST'): Promise<void> {
     const body: Record<string, Object> = {
-      'targetType': 'ORIGINAL_POST',
+      'targetType': targetType,
       'targetId': postId,
       'content': content,
       'syncToPersonalUpdates': false,
-      'pictureKeys': emptyKeys,
+      'pictureKeys': pictureKeys,
       'force': false
     };
     if (replyToCommentId !== '') {

@@ -104,6 +104,7 @@ export interface ApiPost {
 }
 
 export interface ApiComment {
+  pictures?: ApiImage[] | null;
   id?: string;
   content?: string;
   createdAt?: string;
@@ -172,6 +173,9 @@ export interface PostUi {
   imageAspects: number[];
   linkTitle: string;
   linkUrl: string;
+  hasVideo?: boolean;
+  videoCover?: string;
+  targetId?: string;
   targetAuthorName: string;
   targetContent: string;
   targetImageUrls: string[];
@@ -215,6 +219,8 @@ export interface TopicUi {
 
 export interface CommentUi {
   id: string;
+  imageUrls: string[];
+  replies: CommentUi[];
   content: string;
   timeText: string;
   authorName: string;
@@ -227,6 +233,7 @@ export interface CommentUi {
 export interface NoticeUi {
   id: string;
   actionText: string;
+  actorUsername: string;
   actorName: string;
   actorAvatar: string;
   text: string;

@@ -177,3 +177,193 @@ test('story sheet and background pause progression and resume remaining time', (
   advance(100);
   assert.equal(next,1);
 });
+
+const normal = source('model/Normalize.ets').split("from '../util/TimeUtil';")[1].replaceAll('export ', '');
+const detailMethods = [
+  'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments',
+  'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','isSaved','saveSearches',
+  'personalTopics','albumUrls','jumpToComments','applyCommentLikeById','doSearch'
+];
+const real = stripTypeScriptTypes(normal + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
+  '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, toCommentUi, toNoticeUi, toPostUi })');
+function detailFixture() {
+  const api = {}, frames = [], calls = [], writes = new Map();
+  const env = runInNewContext(real, {
+    formatRelativeTime: t => t, JikeApi: { get: () => api }, http: { RequestMethod: { POST:'POST' } },
+    NextFrame: class { constructor(f) { frames.push(f); } }
+  });
+  const page = Object.assign(new env.Page(), {
+    getUIContext: () => ({postFrameCallback() {}, getHostContext: () => ({openLink: u=>calls.push(u)})}),
+    sessionEpoch:1, detailReqSeq:2, detailPostId:'post', detail:{type:'ORIGINAL_POST'}, commentsSeq:0,
+    detailComments:[], commentDraft:'  ', commentImage:'', replyTargetId:'', detailLoading:false,
+    notices:[], discoverPosts:[], discoverSeq:3, searchSeq:0, bookmarks:[], recentSearches:[],
+    composePrefs:{ putSync:(k,v)=>writes.set(k,v), deleteSync:k=>writes.delete(k), flush:async()=>{} },
+    blurInput() {}, toast() {}, syncFeedPost() {}, supplementSearchTopics() {}
+  });
+  return { api, page, env, frames, calls, writes };
+}
+test('comments retain images, author fallback and one level of nested replies through likes', () => {
+  const {page,env} = detailFixture();
+  const c = env.toCommentUi({id:'c',user:{id:'u'},pictures:[{picUrl:'img'}],replies:[
+    {id:'r',content:'hello',replies:[{id:'skip'}]}]});
+  page.detailComments=[c];
+  page.applyCommentLikeById('c',true);
+  const updated=page.detailComments[0];
+  assert.equal(updated.authorUsername,'u');
+  assert.equal(updated.imageUrls[0],'img');
+  assert.equal(updated.replies[0].content,'hello');
+  assert.equal(updated.replies[0].replies.length,0);
+  assert.equal(updated.likeCount,1);
+  assert.equal(env.toPostUi({target:{id:'source'}}).targetId,'source');
+});
+test('notification actor and target survive new and legacy shapes and all includes other', () => {
+  const {page,env} = detailFixture();
+  for(const obj of [{actionItem:{users:[{username:'u'}]}},{user:{id:'u'}},{actors:[{id:'u'}]},{users:[{id:'u'}]}]){
+    const n=env.toNoticeUi({...obj,target:{id:'post'}});
+    assert.equal(n.actorUsername,'u');
+    assert.equal(n.targetId,'post');
+  }
+  Object.assign(page,{notices:[{kind:'other'},{kind:'like'}],noticeCategory:'all'});
+  assert.equal(page.filteredNotices().length,2);
+});
+test('offline refresh preserves notification/discover cursors and unread badge',async()=>{
+  const {page,api}=detailFixture();
+  api.getNotifications=api.getUnreadCount=api.getRecommendFeed=async()=>{throw Error('offline');};
+  Object.assign(page,{noticeCursor:'n',discoverCursor:'d',discoverHasMore:false,unreadCount:7});
+  await Promise.all([page.loadNotifications(true),page.refreshUnread(),page.loadDiscover(true)]);
+  assert.deepEqual([page.noticeCursor,page.discoverCursor,page.discoverHasMore,page.unreadCount],['n','d',false,7]);
+});
+test('late pagination cannot overwrite refreshed comments and repeated cursors stop',async()=>{
+  const {page,api}=detailFixture();
+  page.commentCursor={id:1};
+  let release;
+  api.getComments=()=>new Promise(r=>release=r);
+  const older=page.loadMoreComments();
+  api.getComments=async()=>({comments:[{id:'new'}],loadMoreKey:{id:2}});
+  await page.reloadComments();
+  release({comments:[{id:'old'}],loadMoreKey:null});
+  await older;
+  assert.equal(page.detailComments[0].id,'new');
+  await page.loadMoreComments();
+  assert.equal(page.detailHasMoreComments,false);
+  assert.equal(page.commentCursor,null);
+});
+test('image upload cancelled by navigation never sends to a different detail',async()=>{
+  const {page,api}=detailFixture();
+  let posted=0;
+  page.commentImage='file';
+  api.uploadImage=async()=>{page.detailReqSeq++;return 'key';};
+  api.addComment=async()=>posted++;
+  await page.submitComment();
+  assert.equal(posted,0);
+});
+test('failed comment keeps attachment and reply, successful retry clears them',async()=>{
+  const {page,api,env}=detailFixture();
+  Object.assign(page,{commentImage:'file',replyTargetId:'r',detail:{type:'REPOST'}});
+  api.uploadImage=async()=>'key';
+  api.addComment=async()=>{throw Error('network');};
+  await page.submitComment();
+  assert.equal(page.commentImage,'file');
+  assert.equal(page.replyTargetId,'r');
+  assert.equal(page.commentSending,false);
+  const service=new env.Service();
+  service.authed=async(method,path,body)=>{assert.equal(body.targetType,'REPOST');assert.equal(body.pictureKeys[0],'key');
+    assert.equal(body.replyToCommentId,'r'); assert.equal(body.targetId,'post');};
+  service.ensureOk=()=>{};
+  api.addComment=service.addComment.bind(service);
+  api.getComments=async()=>({comments:[],loadMoreKey:null});
+  await page.submitComment();
+  assert.equal(page.commentImage,'');
+  assert.equal(page.replyTargetId,'');
+});
+test('comment jump waits for layout, coalesces and ignores stale frames',()=>{
+  const {page,frames,calls}=detailFixture();
+  Object.assign(page,{screen:'detail',jumpRequested:true,commentAnchor:121,detailScroller:{scrollTo:v=>calls.push(v)}});
+  page.jumpToComments();page.detailReqSeq++;frames.shift()();
+  assert.equal(calls.length,0);
+  page.jumpToComments();page.jumpToComments();frames.forEach(f=>f());
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].yOffset,121);
+});
+test('detail and comments start together, unavailable post keeps comments',async()=>{
+  const {api,page}=detailFixture();
+  let complete;
+  api.getPostDetail=()=>new Promise(r=>complete=r);
+  api.getComments=async()=>({comments:[{id:'c'}],loadMoreKey:null});
+  const wait=page.loadDetail(2);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(page.detailComments[0].id,'c');
+  complete({id:'wrong'});
+  await wait;
+  assert.equal(page.detailUnavailable,true);
+  assert.equal(page.detailLoading,false);
+});
+test('link routes encode ids and never dispatch executable or non-web schemes',async()=>{
+  const {page,calls}=detailFixture();
+  assert.equal(page.webAddress({id:'a/b',type:'REPOST'}),'https://web.okjike.com/repost/a%2Fb');
+  for(const url of ['file:///tmp','javascript:alert(1)','https://u@example.com','https://example.com/ok'])await page.openWeb(url);
+  assert.deepEqual(calls,['https://example.com/ok']);
+});
+test('account bookmarks persist excerpts only and remove cleanly',async()=>{
+  const {page,writes}=detailFixture();
+  const item={id:'a',authorName:'A',type:'ORIGINAL_POST',content:'x'.repeat(200),avatarUrl:'sensitive'};
+  await page.toggleBookmark(item);
+  assert.equal(page.isSaved('a'),true);
+  const row=JSON.parse(writes.get('bookmarks_v1')[0]);
+  assert.equal(row[3].length,120);
+  assert.equal(row.includes('sensitive'),false);
+  await page.toggleBookmark(item);
+  assert.equal(writes.size,0);
+});
+test('history deduplicates successful queries, keeps eight and clears',async()=>{
+  const {api,page,writes}=detailFixture();
+  api.search=async()=>({posts:[],users:[],topics:[]});
+  for(const kw of ['0','1','2','3','4','5','6','7','8','3']){page.keyword=kw;await page.doSearch();}
+  assert.deepEqual(JSON.parse(writes.get('searches_v1')),['3','8','7','6','5','4','2','1']);
+  await page.saveSearches([]);
+  assert.equal(writes.get('searches_v1'),'[]');
+});
+test('web links navigate directly and never include tracking parameters or enter search history',async()=>{
+  const {page,api,calls,writes}=detailFixture();
+  api.search=async()=>assert.fail('unexpected search');
+  page.openDetailById=page.openTopic=page.openUser=id=>calls.push(id);
+  for (const route of ['originalPost/a','topic/b','user/c','repost/d']) {
+    page.keyword='https://web.okjike.com/'+route+'?from=test';
+    await page.doSearch();
+  }
+  assert.deepEqual(calls,['a','b','c','https://web.okjike.com/repost/d']);
+  assert.equal(writes.size,0);
+});
+test('video metadata and collection notices keep their action',()=>{
+  const {env}=detailFixture();
+  const video=env.toPostUi({id:'v',video:{image:{picUrl:'cover'}}});
+  assert.equal(video.hasVideo,true);
+  assert.equal(video.videoCover,'cover');
+  assert.equal(env.toNoticeUi({type:'COLLECT'}).kind,'like');
+});
+test('single item updates notify only matching lazy rows',()=>{
+  const data=index.slice(index.indexOf('class PostDataSource'),index.indexOf('@Entry'));
+  const {Page,PostDataSource}=runInNewContext(stripTypeScriptTypes(data+'\nclass Page {\n'+
+    method(index,'syncFeedPost')+'\n}\n({Page,PostDataSource})'));
+  const page=Object.assign(new Page(),{feed:[{id:'a'},{id:'b'}],myPosts:[{id:'c'}],searchPosts:[],
+    topicPosts:[],discoverPosts:[],userPosts:[],detail:{id:'b'},feedSource:new PostDataSource(),myPostsSource:new PostDataSource()});
+  const changed=[];
+  for (const key of ['feed','myPosts']){
+    const src=page[key+'Source'];
+    src.setItems(page[key]);
+    src.registerDataChangeListener({onDataChange:i=>changed.push([key,i]),onDataReloaded:()=>assert.fail('reloaded')});
+  }
+  page.syncFeedPost({id:'b',liked:true});
+  assert.deepEqual(changed,[['feed',1]]);
+  assert.equal(page.feedSource.getData(1).liked,true);
+  assert.equal(page.detail.liked,true);
+});
+test('old followers response never ends a new request loading state',async()=>{
+  const {page,api}=detailFixture();
+  const Loader=runInNewContext(stripTypeScriptTypes('class Loader {\n'+method(index,'loadUserList')+'\n}\nLoader'),
+    {JikeApi:{get:()=>api}});
+  const loader=Object.assign(new Loader(),page,{userListSeq:1,userListKind:'following'});
+  api.getUserFollowingList=async()=>{loader.userListSeq++;return {users:[]};};
+  await loader.loadUserList(true);
+  assert.equal(loader.userListLoading,true);
+});

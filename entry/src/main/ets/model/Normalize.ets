@@ -238,20 +238,23 @@ export function toPostUi(post: ApiPost): PostUi {
     imageAspects: imageAspects,
     linkTitle: linkTitle,
     linkUrl: linkUrl,
+    hasVideo: post.video !== undefined && post.video !== null,
+    videoCover: pickImageUrl(post.video?.image),
+    targetId: textOr(post.target?.id),
     targetAuthorName: targetAuthorName,
     targetContent: targetContent,
     targetImageUrls: targetImageUrls
   };
 }
 
-export function toCommentUi(comment: ApiComment): CommentUi {
+export function toCommentUi(comment: ApiComment, nested: boolean = false): CommentUi {
   let authorName: string = '即友';
   let authorUsername: string = '';
   let authorAvatar: string = '';
   if (comment.user !== undefined && comment.user !== null) {
     const uid: string = textOr(comment.user.id);
     const uname: string = textOr(comment.user.username);
-    authorUsername = uname;
+    authorUsername = uname !== '' ? uname : uid;
     let fallbackName: string = '即友';
     if (uname !== '' && uname !== uid && !/^[+0-9*]+$/.test(uname) && !/^[0-9a-fA-F-]{16,}$/.test(uname)) {
       fallbackName = uname;
@@ -262,8 +265,21 @@ export function toCommentUi(comment: ApiComment): CommentUi {
       authorAvatar = textOr(comment.user.profileImageUrl);
     }
   }
+  const images: string[] = [];
+  for (const picture of comment.pictures ?? []) {
+    const url = pickImageUrl(picture);
+    if (url !== '') { images.push(url); }
+  }
+  const replies: CommentUi[] = [];
+  if (!nested) {
+    for (const reply of comment.replies ?? []) {
+      if (reply && reply.id) { replies.push(toCommentUi(reply, true)); }
+    }
+  }
   return {
     id: textOr(comment.id),
+    imageUrls: images,
+    replies: replies,
     content: textOr(comment.content),
     timeText: formatRelativeTime(textOr(comment.createdAt)),
     authorName: authorName,
@@ -277,10 +293,12 @@ export function toCommentUi(comment: ApiComment): CommentUi {
 export function toNoticeUi(notice: ApiNotification): NoticeUi {
   const action = notice.actionItem !== undefined && notice.actionItem !== null ? notice.actionItem : null;
   let actorName: string = '';
+  let actorUsername: string = '';
   let actorAvatar: string = '';
   // 真实接口把触发用户放在 actionItem.users 里（如点赞/评论/关注/打招呼）
   if (action !== null && action.users !== undefined && action.users !== null && action.users.length > 0) {
     const actor: ApiUser = action.users[0];
+    actorUsername = textOr(actor.username) || textOr(actor.id);
     actorName = textOr(actor.screenName, textOr(actor.nickname));
     actorAvatar = pickImageUrl(actor.avatarImage);
     if (actorAvatar === '') {
@@ -292,6 +310,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
   }
   // 兼容旧结构：user / actors / users
   if (actorName === '' && notice.user !== undefined && notice.user !== null) {
+    actorUsername = textOr(notice.user.username) || textOr(notice.user.id);
     actorName = textOr(notice.user.screenName, textOr(notice.user.nickname));
     actorAvatar = pickImageUrl(notice.user.avatarImage);
     if (actorAvatar === '') {
@@ -300,6 +319,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
   }
   if (actorName === '' && notice.actors !== undefined && notice.actors !== null && notice.actors.length > 0) {
     const actor2: ApiUser = notice.actors[0];
+    actorUsername = textOr(actor2.username) || textOr(actor2.id);
     actorName = textOr(actor2.screenName, textOr(actor2.nickname));
     actorAvatar = pickImageUrl(actor2.avatarImage);
     if (actorAvatar === '') {
@@ -308,6 +328,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
   }
   if (actorName === '' && notice.users !== undefined && notice.users !== null && notice.users.length > 0) {
     const actor3: ApiUser = notice.users[0];
+    actorUsername = textOr(actor3.username) || textOr(actor3.id);
     actorName = textOr(actor3.screenName, textOr(actor3.nickname));
     actorAvatar = pickImageUrl(actor3.avatarImage);
     if (actorAvatar === '') {
@@ -324,10 +345,19 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
     targetText = textOr(ref.content);
     targetImageUrl = textOr(ref.referenceImageUrl);
   }
+  if (targetId === '' && notice.target) {
+    targetId = textOr(notice.target.id);
+    targetText = textOr(notice.target.content);
+  }
+  if (targetId === '' && action?.targetType === 'ORIGINAL_POST') {
+    targetId = textOr(action.targetId);
+  }
 
   const rawType: string = textOr(notice.type);
   const actionType: string = action !== null ? textOr(action.type) : '';
-  let actionText: string = '有新消息';
+  const collection = rawType.indexOf('COLLECT') >= 0 || actionType.indexOf('COLLECT') >= 0 ||
+    rawType.indexOf('FAVORITE') >= 0 || actionType.indexOf('FAVORITE') >= 0;
+  let actionText: string = collection ? '收藏了你的动态' : '有新消息';
   if (rawType.indexOf('CURIOSITY_MENTION_ME_ANSWER') >= 0) {
     actionText = '在问题下提到了你';
   } else if (rawType.indexOf('AVATAR_GREET') >= 0 || actionType === 'AVATAR_GREET') {
@@ -356,7 +386,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
     text = textOr(notice.target.content);
   }
 
-  const likeNotice: boolean = rawType.indexOf('LIKE') >= 0 || actionType.indexOf('LIKE') >= 0 || actionText.indexOf('赞') >= 0;
+  const likeNotice: boolean = collection || rawType.indexOf('LIKE') >= 0 || actionType.indexOf('LIKE') >= 0 || actionText.indexOf('赞') >= 0;
   const followNotice: boolean = rawType.indexOf('FOLLOW') >= 0 || actionType.indexOf('FOLLOW') >= 0 || actionText.indexOf('关注') >= 0;
   const commentNotice: boolean = rawType.indexOf('COMMENT') >= 0 || rawType.indexOf('REPLY') >= 0 ||
     rawType.indexOf('REPOST') >= 0 || actionType.indexOf('COMMENT') >= 0 || actionType.indexOf('REPLY') >= 0 ||
@@ -384,6 +414,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
   return {
     id: textOr(notice.id),
     actionText: actionText,
+    actorUsername: actorUsername,
     actorName: actorName,
     actorAvatar: actorAvatar,
     text: text,
