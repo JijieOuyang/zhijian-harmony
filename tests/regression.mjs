@@ -21,8 +21,9 @@ const names = [
   'syncSmsTimer', 'createSessionAndPoll', 'schedulePoll', 'checkLogin', 'startQrLogin',
   'stopStoryTimer', 'restartStoryTimer', 'openStorySheet', 'closeStorySheet', 'onPageHide', 'onPageShow',
   'barScrolling','setShowStories','setAutoHideBar','loadStories','postCountText','postCountHint',
-  'loadMyPosts','profilePage','loadMoreMyPosts','prefetchMyPosts','loadUserPosts','nearProfileEnd',
-  'cancelPostCount','countPosts','myUsername',
+  'loadMyPosts','profilePage','loadMoreMyPosts','loadUserPosts','nearProfileEnd','localPhone',
+  'schedulePaging','canPage','cancelPaging','trackCursor','myUsername','resetBar','filteredBookmarks',
+  'resumeOnline','emptyOfflineTab','checkNetwork','routeChanged','handleTabTap',
   'switchTab', 'refreshHome', 'cancelFeedRefresh', 'trackFeed', 'finishPreview', 'changeStory','activeStory','nextStory','prevStory', 'darkNow', 'pc', 'isYellow', 'accentBg', 'onAccent', 'accentInk', 'pageBg'
 ];
 const script = stripTypeScriptTypes(brand + '\nclass Page {\n' + names.map(n => method(index,n)).join('\n') +
@@ -34,11 +35,13 @@ function fixture() {
   const add = fn => { jobs.set(++id,fn); return id; };
   const clear = id => jobs.delete(id);
   const api = {};
-  const env = runInNewContext(script, {
+  const connection = { hasDefaultNetSync:()=>true, getDefaultNetSync:()=>({}), getNetCapabilitiesSync:()=>({}) };
+  const env = runInNewContext(script, { connection,
     Date: { now: () => now }, setInterval: add, setTimeout: add, clearInterval: clear, clearTimeout: clear,
-    ScrollAlign: { START: 0 }, JikeApi: { get: () => api }, toPostUi: raw => raw, http: { RequestMethod: { GET: 'GET' } }
+    ScrollAlign: { START: 0 }, Edge:{Top:0}, JikeApi: { get: () => api }, toPostUi: raw => raw, http: { RequestMethod: { GET: 'GET' } }
   });
   const page = Object.assign(new env.Page(), {
+    pagingTimer:-1, barTimer:-1, mineKeys:new Set(), userKeys:new Set(), offline:false,
     qrEpoch: 0, loginTimer: -1, smsTimer: -1, smsCountdown: 0, smsDeadline: 0, loginMode: 'phone',
     showStories:true, loadActiveStoryComments(){}, storiesSeq:0, profileLoaded:true,
     phoneNumber: '13800000000', smsSending: false, smsLoginBusy: false, pageActive: true,
@@ -47,7 +50,7 @@ function fixture() {
     storyOpen: false, activeStory: () => ({ id: 'story' }), markActiveStoryRead() {},
     refreshDelay: -1, resetFeedHeader() {}, updateSystemBars() {}
   });
-  return { env, page, api, jobs, advance(ms) { now += ms; for (const f of [...jobs.values()]) f(); } };
+  return { env, page, api, jobs, connection, advance(ms) { now += ms; for (const f of [...jobs.values()]) f(); } };
 }
 
 test('both themes and fallback from retired colors', () => {
@@ -502,12 +505,13 @@ test('story list deduplicates users, tolerates missing rows and limits concurren
   assert.equal(groups.length,4);assert.equal(n,5);assert.equal(max,3);
 });
 function profiles(){
-  const {page,api}=fixture();
-  const source=()=>({setItems(data){this.data=data;}});
+  const {page,api,jobs}=fixture();
+  const source=()=>({setItems(data){this.data=data;}, append(data){this.data=data;},
+    contains(id){return this.data?.some(p=>p.id===id);}});
   Object.assign(page,{profile:{username:'a'},userProfile:{username:'b'},activeTab:0,screen:'main',
     myPosts:[],myPostsSeq:0,myPostsCursor:null,myPostsSource:source(),composePrefs:null,persistMyPostsCache(){},
     userPosts:[],userPostsSeq:0,userPostsCursor:null,userPostsSource:source()});
-  return {page,api};
+  return {page,api,jobs};
 }
 const rows=(from,count)=>Array.from({length:count},(_,i)=>({id:String(i+from)}));
 test('my page and other profiles continue beyond 20, deduplicate pinned items and show visible counts',async()=>{
@@ -573,13 +577,16 @@ test('hiding stories invalidates in-flight requests, skips refresh and persists 
   page.setAutoHideBar(true);assert.deepEqual(saved,{showStories:false,autoHideBar:true});
   page.setShowStories(true);assert.equal(calls,2);resolve([]);
 });
-test('only the active tab controls the floating bar, stopping or leaving reveals it',()=>{
-  const {page}=fixture();
+test('all four tabs delay reveal, cancel it on the next fling and reset on hide',()=>{
+  const {page,jobs}=fixture();
   Object.assign(page,{screen:'main',autoHideBar:true,barHidden:false,activeTab:0});
   for(let tab=0;tab<4;tab++){
     page.activeTab=tab;page.barScrolling(tab,true);assert.equal(page.barHidden,true);
     page.barScrolling((tab+1)%4,false);assert.equal(page.barHidden,true);
-    page.barScrolling(tab,false);assert.equal(page.barHidden,false);
+    page.barScrolling(tab,false);assert.equal(page.barHidden,true);
+    assert.equal(jobs.size,1);page.barScrolling(tab,true);assert.equal(jobs.size,0);
+    page.barScrolling(tab,false);const fn=jobs.get(page.barTimer);jobs.delete(page.barTimer);fn();
+    assert.equal(page.barHidden,false);
   }
   page.barScrolling(3,true);page.onPageHide();assert.equal(page.barHidden,false);
   page.themeMode='light';
@@ -594,28 +601,101 @@ test('no web client shortcuts or liker entries remain, shared external links sti
   page.openSharedLink('https://example.org/path');
   assert.deepEqual(calls,['abc','https://example.org/path']);
 });
-test('manual count skips pinned duplicates without inserting historical cards', async()=>{
-  const {page,api}=profiles();
-  Object.assign(page,{countSeq:0,myPosts:rows(0,20),myPostsCursor:{lastId:19}});
-  api.getUserPosts=async(name,limit,key)=>key.lastId===19?
-    {posts:rows(19,20),loadMoreKey:{lastId:38}}:{posts:rows(38,3),loadMoreKey:null};
-  await page.countPosts(true);
-  assert.equal(page.profilePostTotal,41);
-  assert.equal(page.myPosts.length,20);
-  assert.equal(page.myPostsCursor.lastId,19);
-  assert.equal(page.countingPosts,false);
+test('reselecting profile scrolls back without resetting loaded history or requesting a count',()=>{
+  const {page}=profiles();let tops=0;
+  Object.assign(page,{activeTab:3,profileLoaded:true,readOffset:()=>400,myPosts:rows(0,212),
+    meScroller:{scrollToIndex(i){assert.equal(i,0);tops++}},refreshProfile(){assert.fail('reload')}});
+  page.handleTabTap(3);page.handleTabTap(3);assert.equal(tops,1);assert.equal(page.myPosts.length,212);
 });
-test('cancelling a count discards late pages and repeated keys never yield a false total',async()=>{
-  const {page,api}=profiles();
-  let finish;
-  Object.assign(page,{countSeq:0,profilePostTotal:-1,myPosts:rows(0,20),myPostsCursor:{lastId:19}});
-  api.getUserPosts=()=>new Promise(r=>finish=r);
-  const pending=page.countPosts(true);
-  page.cancelPostCount();
-  finish({posts:rows(20,5),loadMoreKey:null});await pending;
-  assert.equal(page.profilePostTotal,-1);
-  api.getUserPosts=async()=>({posts:rows(20,1),loadMoreKey:{lastId:19}});
-  await page.countPosts(true);
-  assert.equal(page.profilePostTotal,-1);
-  assert.equal(page.countingPosts,false);
+test('visible profiles automatically load every page without a second count request',async()=>{
+  for (const mine of [true,false]) {
+    const {page,api,jobs}=profiles();
+    page.screen=mine?'main':'user';page.activeTab=3;
+    let calls=0;
+    api.getUserPosts=async(name,limit,key)=>{
+      calls++;
+      const start=key?.offset??0, end=Math.min(start+20,212);
+      return {posts:rows(start,end-start),loadMoreKey:end===212?null:{offset:end}};
+    };
+    if(mine)await page.loadMyPosts('a',true);else await page.loadUserPosts('b',true);
+    for(let i=0;i<12 && jobs.size;i++){
+      const fn=jobs.get(page.pagingTimer);jobs.delete(page.pagingTimer);fn();await new Promise(setImmediate);
+    }
+    assert.equal(page[mine?'myPosts':'userPosts'].length,212);
+    assert.equal(jobs.size,0);assert.equal(calls,11);
+    assert.equal(page.postCountText(500,212,false,false),'212');
+  }
+  assert.doesNotMatch(index,/统计总数|countPosts\(|myPreviewPages/);
+});
+test('switching tabs cancels scheduled loads and cursor cycles stop',async()=>{
+  const {page,api,jobs}=profiles();page.activeTab=3;
+  let calls=0;
+  api.getUserPosts=async()=>({posts:rows(calls++,1),loadMoreKey:{offset:calls%2}});
+  await page.loadMyPosts('a',true);
+  assert.equal(jobs.size,1);
+  page.discoverLoaded=true;page.switchTab(1);assert.equal(jobs.size,0);
+  page.switchTab(3);assert.equal(jobs.size,1);
+  for(let i=0;i<2;i++){
+    const fn=jobs.get(page.pagingTimer);jobs.delete(page.pagingTimer);fn();await new Promise(setImmediate);
+  }
+  assert.equal(calls,3);assert.equal(page.myPostsFailed,true);assert.equal(jobs.size,0);
+});
+test('offline state retains existing cards and reconnect never resends SMS',async()=>{
+  const {page,api,connection}=fixture();
+  let sends=0, reads=0; api.sendSmsCode=async()=>sends++;
+  Object.assign(page,{screen:'main',profile:{username:'a'},activeTab:0,feed:rows(0,4),notices:[{}],
+    storiesLoaded:true,loadFeed:()=>reads++});
+  connection.hasDefaultNetSync=()=>false;
+  page.checkNetwork(false);assert.equal(page.offline,true);
+  assert.equal(page.emptyOfflineTab(),false);await page.sendSms();assert.equal(sends,0);
+  connection.hasDefaultNetSync=()=>true;page.checkNetwork(false);assert.equal(reads,0);
+  page.feed=[];page.offline=true;assert.equal(page.emptyOfflineTab(),true);
+  page.checkNetwork(false);page.checkNetwork(false);assert.equal(reads,1);
+  page.screen='login';page.offline=true;page.checkNetwork(false);assert.equal(sends,0);
+});
+test('SMS respects pasted prefixes, rejects duplicates and starts cooldown only on acceptance',async()=>{
+  const {page,api}=fixture();let n=0,finish;
+  page.phoneNumber='+86 １３８-0000-0000';
+  api.sendSmsCode=async(area,number)=>{
+    n++;assert.equal(area,'+86');assert.equal(number,'13800000000');
+    await new Promise(r=>finish=r);throw Error('请求次数过多');
+  };
+  const task=page.sendSms();await page.sendSms();assert.equal(n,1);
+  finish();await task;assert.equal(page.smsCountdown,0);assert.match(page.smsError,/次数过多/);
+  assert.equal(page.localPhone('008613800000000'),'13800000000');
+});
+function smsFixture(){
+  const names=['sendSmsCode','loginWithSmsCode','smsResult','smsToken','errorMessage','parseObject','readTokenFromBody'];
+  const svc=runInNewContext(stripTypeScriptTypes('class SMS {\n'+names.map(n=>method(service,n)).join('\n')+'\n}\nnew SMS()'),
+    {http:{RequestMethod:{POST:'POST'}},SMS_PATH:'/api/graphql'});
+  svc.saveTokens=async(a,r)=>{svc.saved=[a,r]};
+  return svc;
+}
+test('SMS handles HTTP 200 errors, HTML, rate limits and missing action without retrying',async()=>{
+  for(const [status,text,msg] of [[200,'<html>',/未确认/],[200,'null',/未确认/],
+    [200,'{"errors":[{"message":"需要安全验证"}]}',/额外验证/],[429,'{}',/次数过多/],
+    [200,'{"data":{"getSmsCode":{}}}',/未收到/],[200,'{"errors":[{"message":"手机号13800000000有误"}]}',/未确认/]]){
+    const svc=smsFixture();let sent=0;
+    svc.send=async()=>{sent++;return {status,text,headers:{}}};
+    await assert.rejects(svc.sendSmsCode('+86','13800000000'),msg);assert.equal(sent,1);
+  }
+});
+test('SMS requests use separate variables, login accepts mixed cookie and header tokens',async()=>{
+  const svc=smsFixture();
+  svc.send=async(method,path,body,auth)=>{
+    assert.equal(method,'POST');assert.equal(path,'/api/graphql');assert.equal(auth,false);
+    assert.equal(body.variables.areaCode,'+86');assert.equal(body.query.includes('13800000000'),false);
+    if(body.operationName==='GetSmsCode')return {status:200,headers:{},text:'{"data":{"getSmsCode":{"action":"PHONE_MIX_LOGIN"}}}'};
+    assert.equal(body.variables.smsCode,'003120');
+    return {status:200,headers:{'x-jike-access-token':'access','set-cookie':'key=1; Path=/, x-jike-refresh-token=abc==; HttpOnly'},
+      text:'{"data":{"mixLoginWithPhone":{"isRegister":false}}}'};
+  };
+  await svc.sendSmsCode('+86','13800000000');await svc.loginWithSmsCode('+86','13800000000','003120');
+  assert.deepEqual(svc.saved,['access','abc==']);
+});
+test('bookmark search supports author, reposted text, link title and clearing',()=>{
+  const {page}=fixture();page.bookmarks=[{authorName:'Alex'},{targetContent:'日落'},{linkTitle:'海边'}];
+  for (const [q,n] of [['alex',1],['日落',1],['海边',1],['   ',3],['山',0]]) {
+    page.bookmarkQuery=q;assert.equal(page.filteredBookmarks().length,n);
+  }
 });

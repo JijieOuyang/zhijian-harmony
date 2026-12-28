@@ -35,6 +35,8 @@ import {
 } from '../model/Normalize';
 
 const BASE_URL: string = 'https://api.ruguoapp.com';
+const SMS_PATH: string = '/api/graphql';
+const SMS_ORIGIN: string = 'https://web-api.okjike.com';
 const WEB_ORIGIN: string = 'https://web.okjike.com';
 const WEB_UA: string = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const PREF_NAME: string = 'jike_harmony_prefs';
@@ -172,7 +174,13 @@ export class JikeApi {
       if (body !== null) {
         options.extraData = JSON.stringify(body);
       }
-      const response: http.HttpResponse = await request.request(BASE_URL + path, options);
+      const sms = path === SMS_PATH;
+      if (sms && auth) { throw new Error('短信请求不能带入已有登录态'); }
+      const response: http.HttpResponse = await request.request((sms ? SMS_ORIGIN : BASE_URL) + path, options);
+      const responseHeaders = this.toHeaderMap(response.header);
+      if (sms && response.cookies) {
+        responseHeaders['set-cookie'] = (responseHeaders['set-cookie'] || '') + ';' + response.cookies;
+      }
       let text: string = '';
       if (typeof response.result === 'string') {
         text = response.result;
@@ -181,7 +189,7 @@ export class JikeApi {
       return {
         status: status,
         text: text,
-        headers: this.toHeaderMap(response.header)
+        headers: responseHeaders
       };
     } catch (err) {
       const error: Error = err as Error;
@@ -202,6 +210,7 @@ export class JikeApi {
 
   private errorMessage(response: RawResponse): string {
     const root: Object = this.parseObject(response.text);
+    if (!root) { return 'HTTP ' + response.status; }
     const rec: Record<string, Object> = root as Record<string, Object>;
     const keys: string[] = ['error', 'message', 'toast', 'errorMessage'];
     for (const key of keys) {
@@ -418,47 +427,75 @@ export class JikeApi {
 
   /* -------------------------- 手机号验证码登录 -------------------------- */
 
-  // 发送短信验证码：POST /1.0/users/getSmsCode { action: "PHONE_MIX_LOGIN", areaCode, mobilePhoneNumber }
-  async sendSmsCode(areaCode: string, mobile: string): Promise<void> {
-    const body: Record<string, Object> = {
-      'action': 'PHONE_MIX_LOGIN',
-      'areaCode': areaCode,
-      'mobilePhoneNumber': mobile
-    };
-    const response: RawResponse = await this.send(http.RequestMethod.POST, '/1.0/users/getSmsCode', body, false, null);
-    this.ensureOk(response);
+  // 短信请求只提交一次。服务端即使返回 200 也可能要求补充验证或拒绝请求。
+  private smsResult(response: RawResponse, field: string): Record<string, Object> {
+    const root = this.parseObject(response.text) as Record<string, Object>;
+    const errors = root && root['errors'];
+    const first = Array.isArray(errors) && errors.length ? errors[0] as Record<string, Object> : null;
+    const reason = first && first['message'] ? String(first['message']) : this.errorMessage(response);
+    if (response.status === 429 || /频繁|上限|次数过多|rate.limit|too many/i.test(reason)) {
+      throw new Error('请求次数过多，请稍后再试或改用扫码登录');
+    }
+    if (response.status === 403 || /captcha|安全验证|图形验证|人机验证|风控/i.test(reason)) {
+      throw new Error('服务端要求额外验证，请使用官方客户端完成验证或改用扫码登录');
+    }
+    const data = root && root['data'] as Record<string, Object>;
+    const payload = data && data[field] as Record<string, Object>;
+    if (response.status !== 200 || first || !payload || typeof payload !== 'object' || root['success'] === false) {
+      if (response.status >= 500) { throw new Error('短信服务暂时不可用，请稍后重试'); }
+      if (reason && /[\u4e00-\u9fa5]/.test(reason) && reason.length <= 100 && !/[0-9]{4}|https?:|token/i.test(reason)) {
+        throw new Error(reason);
+      }
+      throw new Error('短信服务未确认请求（' + response.status + '），请稍后再试或改用扫码登录');
+    }
+    return payload;
   }
 
-  // 手机号 + 验证码登录：POST /1.0/users/mixLoginWithPhone { areaCode, mobilePhoneNumber, smsCode }
-  // 令牌在响应头 x-jike-access-token / x-jike-refresh-token 中，兼容从响应体读取
-  async loginWithSmsCode(areaCode: string, mobile: string, smsCode: string): Promise<void> {
+  async sendSmsCode(areaCode: string, mobile: string): Promise<void> {
+    const variables: Record<string, string> = { 'areaCode': areaCode, 'mobilePhoneNumber': mobile };
     const body: Record<string, Object> = {
-      'areaCode': areaCode,
-      'mobilePhoneNumber': mobile,
-      'smsCode': smsCode
+      'operationName': 'GetSmsCode',
+      'variables': variables,
+      'query': 'mutation GetSmsCode($areaCode:String!,$mobilePhoneNumber:String!){' +
+        'getSmsCode(areaCode:$areaCode,mobilePhoneNumber:$mobilePhoneNumber,action:PHONE_MIX_LOGIN){action}}'
     };
-    const extra: Record<string, string> = { 'x-jike-access-token': '' };
-    const response: RawResponse = await this.send(http.RequestMethod.POST, '/1.0/users/mixLoginWithPhone', body, false, extra);
-    this.ensureOk(response);
-    let access: string = response.headers['x-jike-access-token'];
-    let refresh: string = response.headers['x-jike-refresh-token'];
-    if (access === undefined || access === '') {
-      const root: Object = this.parseObject(response.text);
-      access = this.readTokenFromBody(root, 'x-jike-access-token');
-      if (access === '') {
-        access = this.readTokenFromBody(root, 'accessToken');
-      }
-      if (refresh === undefined || refresh === '') {
-        refresh = this.readTokenFromBody(root, 'x-jike-refresh-token');
-      }
-      if (refresh === undefined || refresh === '') {
-        refresh = this.readTokenFromBody(root, 'refreshToken');
+    const response = await this.send(http.RequestMethod.POST, SMS_PATH, body, false, null);
+    const result = this.smsResult(response, 'getSmsCode');
+    if (result['action'] !== 'PHONE_MIX_LOGIN') {
+      throw new Error('未收到发送确认，请稍后再试或改用扫码登录');
+    }
+  }
+
+  private smsToken(response: RawResponse, payload: Object, name: string, alias: string): string {
+    const header = response.headers[name];
+    if (header) { return header; }
+    const cookies = response.headers['set-cookie'] || '';
+    for (const part of cookies.split(/[,;\r\n\t]/)) {
+      const pair = part.trim();
+      if (pair.startsWith(name + '=')) {
+        const value = pair.substring(name.length + 1);
+        if (value) { return value; }
       }
     }
-    if (access === undefined || access === '') {
-      throw new Error('登录成功但未取到访问令牌');
-    }
-    await this.saveTokens(access, refresh !== undefined ? refresh : '');
+    return this.readTokenFromBody(payload, name) || this.readTokenFromBody(payload, alias);
+  }
+
+  async loginWithSmsCode(areaCode: string, mobile: string, smsCode: string): Promise<void> {
+    const variables: Record<string, string> = {
+      'areaCode': areaCode, 'mobilePhoneNumber': mobile, 'smsCode': smsCode
+    };
+    const body: Record<string, Object> = {
+      'operationName': 'MixLoginWithPhone',
+      'variables': variables,
+      'query': 'mutation MixLoginWithPhone($areaCode:String!,$mobilePhoneNumber:String!,$smsCode:String!){' +
+        'mixLoginWithPhone(areaCode:$areaCode,mobilePhoneNumber:$mobilePhoneNumber,smsCode:$smsCode){isRegister}}'
+    };
+    const response = await this.send(http.RequestMethod.POST, SMS_PATH, body, false, null);
+    const result = this.smsResult(response, 'mixLoginWithPhone');
+    const access = this.smsToken(response, result, 'x-jike-access-token', 'accessToken');
+    const refresh = this.smsToken(response, result, 'x-jike-refresh-token', 'refreshToken');
+    if (!access) { throw new Error('未获得登录凭证，请改用扫码登录'); }
+    await this.saveTokens(access, refresh);
   }
   async awaitLogin(uuid: string, isCurrent: () => boolean): Promise<LoginWaitResult> {
     const path: string = '/sessions.wait_for_confirmation?uuid=' + encodeURIComponent(uuid);
