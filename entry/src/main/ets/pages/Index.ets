@@ -215,16 +215,19 @@ struct Index {
   @State previewSrc: ResourceStr = '';
   @State previewKey: string = '';
   @State previewUrls: string[] = [];
+  @State previewThumbs: string[] = [];
   @State previewIndex: number = 0;
   @State previewGroup: string = '';
   @State backdropAlpha: number = 0;
-  @State previewScale: number = 1;
-  @State previewTx: number = 0;
-  @State previewTy: number = 0;
-  @State viewerX: number = 0;
-  @State viewerY: number = 0;
-  private previewStart: number = 0;
-  @State previewSwipeY: number = 0;
+  // 整层从缩略图位置放大/缩回：heroScale + 位移；当前图片自身的缩放和平移单独记录，避免退出时先“复原”再收缩
+  @State heroScale: number = 1;
+  @State heroX: number = 0;
+  @State heroY: number = 0;
+  @State previewZoom: number = 1;
+  @State previewPanX: number = 0;
+  @State previewPanY: number = 0;
+  @State previewDragX: number = 0;
+  @State previewDragY: number = 0;
   private previewClosing: boolean = false;
   private pageWidth: number = 360;
   private pageHeight: number = 800;
@@ -238,9 +241,13 @@ struct Index {
   };
   private pageOriginY: number = 0;
   private thumbRects: Map<string, number[]> = new Map();
-  private previewScaleStart: number = 1;
-  private previewTxStart: number = 0;
-  private previewTyStart: number = 0;
+  private previewZoomStart: number = 1;
+  private previewPanStartX: number = 0;
+  private previewPanStartY: number = 0;
+  private previewDragStartX: number = 0;
+  private previewDragStartY: number = 0;
+  private previewGestureMode: string = '';
+  private previewStripScroller: Scroller = new Scroller();
   @State qrPayload: string = '';
   @State loginStatus: string = '';
   @State loginError: string = '';
@@ -285,6 +292,10 @@ struct Index {
   @State seenNotices: boolean = false;
   @State seenMe: boolean = false;
   @State feedRefreshing: boolean = false;
+  @State discoverRefreshing: boolean = false;
+  @State noticesRefreshing: boolean = false;
+  @State meRefreshing: boolean = false;
+  @State userRefreshing: boolean = false;
   @State commentImage: string = '';
   @State detailUnavailable: boolean = false;
   private commentsSeq: number = 0;
@@ -1416,7 +1427,23 @@ struct Index {
     this.repostTarget = emptyPostUi();
     this.keyword = '';
     this.previewUrls = [];
+    this.previewThumbs = [];
     this.previewSrc = '';
+    this.previewOpen = false;
+    this.previewClosing = false;
+    this.previewZoom = 1;
+    this.previewPanX = 0;
+    this.previewPanY = 0;
+    this.previewDragX = 0;
+    this.previewDragY = 0;
+    this.heroScale = 1;
+    this.heroX = 0;
+    this.heroY = 0;
+    this.backdropAlpha = 0;
+    this.discoverRefreshing = false;
+    this.noticesRefreshing = false;
+    this.meRefreshing = false;
+    this.userRefreshing = false;
     this.thumbRects.clear();
     this.postCardHeights.clear();
     this.resumes = [];
@@ -2529,6 +2556,19 @@ struct Index {
     }
   }
 
+  // 发现页下拉刷新：换成一批新的推荐内容，并保证官方 Refresh 指示器至少停留一小段时间
+  private refreshDiscover(): void {
+    if (this.discoverRefreshing) { return; }
+    this.discoverRefreshing = true;
+    const started: number = Date.now();
+    this.loadDiscover(true).then(() => {
+      const wait: number = Math.max(0, 520 - (Date.now() - started));
+      setTimeout(() => { this.discoverRefreshing = false; }, wait);
+    }).catch(() => {
+      this.discoverRefreshing = false;
+    });
+  }
+
   /* ------------------------------ 话题页 ------------------------------ */
 
   private openTopic(topicId: string, topicName: string): void {
@@ -2684,6 +2724,19 @@ struct Index {
     this.noticesLoading = false;
   }
 
+  // 通知页下拉刷新
+  private refreshNotices(): void {
+    if (this.noticesRefreshing) { return; }
+    this.noticesRefreshing = true;
+    const started: number = Date.now();
+    this.loadNotifications(true).then(() => {
+      const wait: number = Math.max(0, 520 - (Date.now() - started));
+      setTimeout(() => { this.noticesRefreshing = false; }, wait);
+    }).catch(() => {
+      this.noticesRefreshing = false;
+    });
+  }
+
   private async refreshUnread(): Promise<void> {
     const epoch = this.sessionEpoch;
     try {
@@ -2699,13 +2752,14 @@ struct Index {
   private postCountText(total: number, loaded: number, more: boolean, pending: boolean): string {
     if (!more && !pending) { return String(loaded); }
     if (total > loaded) { return String(total); }
-    return loaded ? String(loaded) + '+' : '…';
+    // 不展示 “20+” 这类约数：后台自动续页统计完成前先用省略号占位，完成后直接显示完整数量
+    return '…';
   }
 
   private postCountHint(total: number, loaded: number, more: boolean, pending: boolean): string {
     const count = this.postCountText(total, loaded, more, pending);
     if (count === '…') { return ''; }
-    return count.endsWith('+') ? '已加载 ' + loaded + ' 条' : '共 ' + count + ' 条';
+    return '共 ' + count + ' 条';
   }
   private routeChanged(): void {
     this.resetBar();
@@ -2737,7 +2791,7 @@ struct Index {
       if (this.barMoving) { this.schedulePaging(); return; }
       if (mine) { this.loadMoreMyPosts(); }
       else { this.loadUserPosts(this.userProfile.username, false); }
-    }, 360);
+    }, 60);
   }
 
   private trackCursor(keys: Set<string>, cursor: Object | null, page: ProfileBatch): void {
@@ -2775,6 +2829,21 @@ struct Index {
         this.toast(e.message.indexOf('登录已失效') >= 0 ? e.message : '登录已失效，请到「我 → 设置」退出登录后重新登录');
       }
     }
+  }
+
+  // 「我」页下拉刷新：资料与动态一起更新
+  private refreshMe(): void {
+    if (this.meRefreshing) { return; }
+    this.meRefreshing = true;
+    const started: number = Date.now();
+    this.refreshProfile().then(() => {
+      const name: string = this.myUsername();
+      if (name !== '' && this.activeTab === 3) { this.loadMyPosts(name, true); }
+      const wait: number = Math.max(0, 520 - (Date.now() - started));
+      setTimeout(() => { this.meRefreshing = false; }, wait);
+    }).catch(() => {
+      this.meRefreshing = false;
+    });
   }
 
   private async loadVisitorHistory(): Promise<void> {
@@ -3281,8 +3350,10 @@ struct Index {
     this.blurInput();
   }
   private openTopicPicker(): void {
+    this.blurInput();
     this.composeTopicKeyword = '';
     this.composeTopicResults = [];
+    this.composeTopicSearching = false;
     this.composeTopicPickerOpen = true;
   }
 
@@ -3594,6 +3665,27 @@ struct Index {
       if (seq === this.userPostsSeq) { this.userPostsLoading = false; }
     }
     if (seq === this.userPostsSeq) { this.schedulePaging(); }
+  }
+
+  // 他人主页下拉刷新
+  private refreshCurrentUser(): void {
+    if (this.userRefreshing || this.userProfile.username === '') { return; }
+    this.userRefreshing = true;
+    const started: number = Date.now();
+    const uname: string = this.userProfile.username;
+    JikeApi.get().getProfile(uname).then((p: UserUi) => {
+      if (this.screen !== 'user' || this.userProfile.username !== uname) {
+        this.userRefreshing = false;
+        return;
+      }
+      this.userProfile = p;
+      if (!this.userProfile.username) { this.userProfile.username = uname; }
+      this.loadUserPosts(uname, true);
+      const wait: number = Math.max(0, 520 - (Date.now() - started));
+      setTimeout(() => { this.userRefreshing = false; }, wait);
+    }).catch(() => {
+      this.userRefreshing = false;
+    });
   }
 
   private nearProfileEnd(last: number, mine: boolean): void {
@@ -3929,8 +4021,8 @@ struct Index {
     this.lastFeedOffset = y;
     if (dy * this.feedTravel < 0) { this.feedTravel = 0; }
     this.feedTravel += dy;
+    // 状态栏一旦随下滑收起，只在回到列表顶部时恢复；中途上滑不再重新出现，避免遮挡阅读
     if (!this.headerCollapsed && this.feedTravel > 24 && y > 48) { this.headerCollapsed = true; }
-    if (this.headerCollapsed && this.feedTravel < -16) { this.headerCollapsed = false; }
   }
   private cancelFeedRefresh(): void {
     if (this.refreshDelay !== -1) { clearTimeout(this.refreshDelay); }
@@ -5019,8 +5111,11 @@ struct Index {
           .objectFit(ImageFit.Cover)
           .borderRadius(10)
           .opacity(this.previewOpen && this.previewKey === this.imgKey(scope, itemId, 0) ? 0 : 1)
+          .onAreaChange((_old: Area, newArea: Area) => {
+            this.saveThumbRect(this.imgKey(scope, itemId, 0), newArea);
+          })
           .onClick((event: ClickEvent) => {
-            this.openFromThumb(urls[0], this.imgKey(scope, itemId, 0), event, urls, 0, scope + '_' + itemId);
+            this.openFromThumb(urls[0], this.imgKey(scope, itemId, 0), event, urls, 0, scope + '_' + itemId, thumbnails);
           })
 
       }
@@ -5042,8 +5137,11 @@ struct Index {
               .objectFit(ImageFit.Cover)
               .borderRadius(8)
               .opacity(this.previewOpen && this.previewKey === this.imgKey(scope, itemId, index) ? 0 : 1)
+              .onAreaChange((_old: Area, newArea: Area) => {
+                this.saveThumbRect(this.imgKey(scope, itemId, index), newArea);
+              })
               .onClick((event: ClickEvent) => {
-                this.openFromThumb(url, this.imgKey(scope, itemId, index), event, urls, index, scope + '_' + itemId);
+                this.openFromThumb(url, this.imgKey(scope, itemId, index), event, urls, index, scope + '_' + itemId, thumbnails);
               })
 
           }
@@ -5287,9 +5385,16 @@ struct Index {
 
   @Builder
   PostActions(item: PostUi) {
-    Button('•••').width(38).height(36).fontSize(14).fontColor(this.tc('#666666'))
-      .backgroundColor(Color.Transparent).padding(0).accessibilityText('更多操作')
-      .bindMenu(this.ActionMenu(item))
+    Button({ type: ButtonType.Circle, stateEffect: true }) {
+      SymbolGlyph($r('sys.symbol.more'))
+        .fontSize(20)
+        .fontColor([this.tc('#666666')])
+        .fontWeight(FontWeight.Medium)
+    }
+    .width(34).height(34).padding(0)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText('更多操作')
+    .bindMenu(this.ActionMenu(item))
   }
   @Builder
   PostCard(item: PostUi, scope: string) {
@@ -5533,7 +5638,7 @@ struct Index {
 
               this.LinkCard(this.detail)
               if (this.detail.imageUrls.length > 0) {
-                this.ImageGrid(this.detail.imageUrls, this.detail.imageAspects, 'detail_' + this.detail.id, 'detail')
+                this.ImageGrid(this.detail.imageUrls, this.detail.imageAspects, 'detail_' + this.detail.id, 'detail', this.detail.thumbnailUrls ?? [])
               }
 
               if (this.detail.targetId || this.detail.targetImageUrls.length > 0 || this.detail.targetContent !== '' || this.detail.targetAuthorName !== '') {
@@ -5556,6 +5661,9 @@ struct Index {
                             .objectFit(ImageFit.Cover)
                             .borderRadius(6)
                             .opacity(this.previewOpen && this.previewKey === this.imgKey('quoted', this.detail.id, index) ? 0 : 1)
+                            .onAreaChange((_old: Area, newArea: Area) => {
+                              this.saveThumbRect(this.imgKey('quoted', this.detail.id, index), newArea);
+                            })
                             .onClick((event: ClickEvent) => {
                               this.openFromThumb(url, this.imgKey('quoted', this.detail.id, index), event,
                                 this.detail.targetImageUrls, index, 'quoted_' + this.detail.id);
@@ -6613,6 +6721,40 @@ struct Index {
               .width('100%')
               .alignItems(VerticalAlign.Center)
 
+              // 最近使用过的圈子：直接放在「选择圈子」下方作为参考，点一下即可选中
+              if (this.recentTopics.length > 0) {
+                Row({ space: 8 }) {
+                  Text('最近使用')
+                    .fontSize(11)
+                    .fontColor(this.tc('#999999'))
+                  Scroll() {
+                    Row({ space: 8 }) {
+                      ForEach(this.recentTopics.slice(0, 8), (t: TopicUi) => {
+                        Text('#' + t.content)
+                          .fontSize(12)
+                          .fontWeight(t.id === this.composeTopicId ? FontWeight.Medium : FontWeight.Normal)
+                          .fontColor(t.id === this.composeTopicId ? this.accentInk() : this.tc('#333333'))
+                          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+                          .borderRadius(14)
+                          .backgroundColor(t.id === this.composeTopicId ? this.accentSoftBg() : this.pc('#F1F2F4', '#252528'))
+                          .maxLines(1)
+                          .onClick(() => {
+                            this.selectComposeTopic(t.id, t.content);
+                          })
+                      }, (t: TopicUi) => 'compose_recent_' + t.id)
+                    }
+                  }
+                  .scrollable(ScrollDirection.Horizontal)
+                  .scrollBar(BarState.Off)
+                  .edgeEffect(EdgeEffect.Spring)
+                  .layoutWeight(1)
+                  .height(30)
+                }
+                .width('100%')
+                .margin({ top: 10 })
+                .alignItems(VerticalAlign.Center)
+              }
+
               Text(this.composeTopicName !== '' ? '发布后会同步到「' + this.composeTopicName + '」圈子' : '不选圈子时，动态发布到个人主页')
                 .fontSize(11)
                 .fontColor(this.tc('#999999'))
@@ -6639,9 +6781,9 @@ struct Index {
       .width('100%')
       .height('100%')
 
-      // 圈子选择弹窗：最近使用 + 圈子搜索
+      // 圈子选择弹窗：底部半屏面板（固定贴底 + 顶部圆角），包含最近使用与圈子搜索
       if (this.composeTopicPickerOpen) {
-        Stack() {
+        Stack({ alignContent: Alignment.Bottom }) {
           Column()
             .width('100%')
             .height('100%')
@@ -6651,6 +6793,13 @@ struct Index {
 
             })
           Column() {
+            // 顶部拖拽指示条
+            Row()
+              .width(36)
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor(this.pc('#D9D9DE', '#48484A'))
+              .margin({ bottom: 10 })
             Row() {
               Text('选择圈子').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
               Blank()
@@ -6763,11 +6912,13 @@ struct Index {
             .padding({ top: 12 })
           }
           .width('100%')
-          .height('72%')
-          .padding({ left: 16, right: 16, top: 14, bottom: 18 })
+          .height('68%')
+          .padding({ left: 18, right: 18, top: 10, bottom: 22 })
           .backgroundColor(this.pc('#FFFFFF', '#1C1C1E'))
-          .borderRadius({ topLeft: 22, topRight: 22 })
-          .shadow({ radius: 24, color: '#40000000', offsetY: -4 })
+          .borderRadius({ topLeft: 28, topRight: 28 })
+          .border({ width: { top: 1 }, color: this.pc('#EEF0F2', '#2C2C2E') })
+          .shadow({ radius: 28, color: '#33000000', offsetY: -6 })
+          .clip(true)
         }
         .width('100%')
         .height('100%')
@@ -7097,42 +7248,47 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .padding(40)
       } else {
-        List({ space: 10, scroller: this.discoverScroller }) {
-          LazyForEach(this.discoverSource, (item: PostUi) => {
-            ListItem() {
-              this.PostCard(item, 'discover')
-            }
-          }, (item: PostUi) => 'discover_' + this.discoverSource.key(item.id))
-          ListItem() {
-            Row() {
-              if (this.discoverLoadingMore) {
-                LoadingProgress().width(20).height(20)
-                Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
-              } else if (this.discoverHasMore) {
-                Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
-              } else {
-                Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
+        Refresh({ refreshing: $$this.discoverRefreshing }) {
+          List({ space: 10, scroller: this.discoverScroller }) {
+            LazyForEach(this.discoverSource, (item: PostUi) => {
+              ListItem() {
+                this.PostCard(item, 'discover')
               }
+            }, (item: PostUi) => 'discover_' + this.discoverSource.key(item.id))
+            ListItem() {
+              Row() {
+                if (this.discoverLoading || this.discoverLoadingMore) {
+                  LoadingProgress().width(20).height(20)
+                  Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
+                } else if (this.discoverHasMore) {
+                  Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+                } else {
+                  Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
+                }
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 12, bottom: 16 })
             }
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
-            .padding({ top: 12, bottom: 16 })
           }
+          .width('100%')
+          .height('100%')
+          .padding({ left: 12, right: 12 })
+          .contentEndOffset(104 + this.gestureInset)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .onScrollStart(() => { this.barScrolling(1, true); })
+          .onScrollStop(() => { this.barScrolling(1, false); })
+          .onReachEnd(() => {
+            if (this.activeTab === 1 && !this.discoverLoading && !this.discoverLoadingMore && this.discoverHasMore && this.discoverPosts.length > 0) {
+              this.loadDiscover(false);
+            }
+          })
         }
         .width('100%')
-        .height('100%')
         .layoutWeight(1)
-        .padding({ left: 12, right: 12 })
-        .contentEndOffset(104 + this.gestureInset)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .onScrollStart(() => { this.barScrolling(1, true); })
-        .onScrollStop(() => { this.barScrolling(1, false); })
-        .onReachEnd(() => {
-          if (this.activeTab === 1 && !this.discoverLoading && !this.discoverLoadingMore && this.discoverHasMore && this.discoverPosts.length > 0) {
-            this.loadDiscover(false);
-          }
-        })
+        .refreshOffset(64)
+        .onRefreshing(() => { this.refreshDiscover(); })
       }
     }
     .width('100%')
@@ -7368,6 +7524,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .padding(24)
       } else {
+        Refresh({ refreshing: $$this.noticesRefreshing }) {
         List({ scroller: this.noticeScroller }) {
           ForEach(this.filteredNotices(), (n: NoticeUi) => {
             ListItem() {
@@ -7474,7 +7631,6 @@ struct Index {
         }
         .width('100%')
         .height('100%')
-        .layoutWeight(1)
         .contentEndOffset(104 + this.gestureInset)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
@@ -7485,6 +7641,11 @@ struct Index {
             this.loadNotifications(false);
           }
         })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .refreshOffset(64)
+        .onRefreshing(() => { this.refreshNotices(); })
       }
     }
     .width('100%')
@@ -7781,6 +7942,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .padding(24)
       } else {
+        Refresh({ refreshing: $$this.userRefreshing }) {
         List({ scroller: this.userScroller }) {
           ListItem() {
             Column() {
@@ -7907,11 +8069,15 @@ struct Index {
         }
         .width('100%')
         .height('100%')
-        .layoutWeight(1)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
       .onScrollIndex((_first: number, last: number) => { this.nearProfileEnd(last, false); })
       .onReachEnd(() => { this.nearProfileEnd(this.userPosts.length, false); })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .refreshOffset(64)
+        .onRefreshing(() => { this.refreshCurrentUser(); })
       }
     }
     .width('100%')
@@ -8295,6 +8461,9 @@ struct Index {
           GridItem() {
             Image(url).width('100%').aspectRatio(1).objectFit(ImageFit.Cover).borderRadius(8)
               .opacity(this.previewOpen && this.previewKey === this.imgKey('album', 'mine', i) ? 0 : 1)
+              .onAreaChange((_old: Area, newArea: Area) => {
+                this.saveThumbRect(this.imgKey('album', 'mine', i), newArea);
+              })
               .onClick((event: ClickEvent) => {
                 this.openFromThumb(url, this.imgKey('album', 'mine', i), event, urls, i, 'album_mine');
               })
@@ -8320,7 +8489,7 @@ struct Index {
             .height(42).onChange((value: string) => { this.bookmarkQuery = value; })
         }
         if (!this.bookmarks.length) {
-          Text('暂无收藏，点击动态右上角的 ••• 即可收藏').fontSize(14).fontColor(this.tc('#888888')).padding(22)
+          Text('暂无收藏，点击动态右上角的「更多」即可收藏').fontSize(14).fontColor(this.tc('#888888')).padding(22)
         } else if (!this.filteredBookmarks().length) {
           Text('没有匹配的收藏').fontSize(14).fontColor(this.tc('#888888')).padding(22)
         }
@@ -8390,6 +8559,7 @@ struct Index {
 
   @Builder
   MeView() {
+    Refresh({ refreshing: $$this.meRefreshing }) {
     List({ scroller: this.meScroller }) {
       ListItem() {
         Column() {
@@ -8418,19 +8588,32 @@ struct Index {
               .alignItems(HorizontalAlign.Start)
               .margin({ left: 12 })
               Blank()
-            Button('•••').height(34).width(42).fontSize(14).padding(0).margin({ right: 6 })
-              .fontColor(this.tc('#555555')).backgroundColor(this.cardBg())
-              .accessibilityText('更多').bindMenu(this.PersonalMenu())
-              Text('设置')
-                .fontSize(13).fontColor(this.tc('#111111'))
-                .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                .backgroundColor(this.cardBg())
-                .backgroundBlurStyle(this.cardBlur())
-                .border({ width: 0, color: this.cardBorder() })
-                .borderRadius(16)
-                .onClick(() => {
-                  this.screen = 'settings';
-                })
+            Row({ space: 8 }) {
+              // 与详情/用户主页的圆形图标按钮保持同一设计语言
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.more'))
+                  .fontSize(20)
+                  .fontColor([this.tc('#111111')])
+                  .fontWeight(FontWeight.Medium)
+              }
+              .width(36).height(36).padding(0)
+              .backgroundColor(this.pc('#F1F2F4', '#252528'))
+              .accessibilityText('更多')
+              .bindMenu(this.PersonalMenu())
+
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.gearshape'))
+                  .fontSize(19)
+                  .fontColor([this.tc('#111111')])
+                  .fontWeight(FontWeight.Medium)
+              }
+              .width(36).height(36).padding(0)
+              .backgroundColor(this.pc('#F1F2F4', '#252528'))
+              .accessibilityText('设置')
+              .onClick(() => {
+                this.screen = 'settings';
+              })
+            }
             }
             .width('100%')
 
@@ -8592,6 +8775,11 @@ struct Index {
         .onScrollStop(() => { this.barScrolling(3, false); })
       .onScrollIndex((_first: number, last: number) => { this.nearProfileEnd(last, true); })
       .onReachEnd(() => { this.nearProfileEnd(this.myPosts.length, true); })
+    }
+    .width('100%')
+    .height('100%')
+    .refreshOffset(64 + this.statusInset)
+    .onRefreshing(() => { this.refreshMe(); })
     .transition(this.tabTransition())
   }
 
@@ -8622,27 +8810,31 @@ struct Index {
 
   // 点击缩略图时直接从点击事件里取缩略图在页面中的位置（滚动后也是最新位置）
   private openFromThumb(src: ResourceStr, key: string, event: ClickEvent, urls: string[] = [], index: number = 0,
-    group: string = ''): void {
+    group: string = '', thumbs: string[] = []): void {
     const target: EventTarget = event.target;
     if (target !== undefined && target.area !== undefined) {
       this.saveThumbRect(key, target.area);
     }
     const one: string = typeof src === 'string' ? src : '';
-    this.previewUrls = urls.length > 0 ? urls : [one];
+    this.previewUrls = urls.length > 0 ? urls.slice() : [one];
+    this.previewThumbs = thumbs.length > 0 ? thumbs.slice() : [];
     this.previewIndex = index;
     this.previewGroup = group !== '' ? group : key;
-    this.previewStart = index;
-    this.previewSwipeY = 0;
+    this.previewZoom = 1;
+    this.previewPanX = 0;
+    this.previewPanY = 0;
+    this.previewDragX = 0;
+    this.previewDragY = 0;
     this.openPreview(src, key);
   }
 
-  // [scale, posX, posY]：全屏大图缩回缩略图位置时的缩放与左上角偏移
+  // [scale, posX, posY]：整层大图缩回缩略图位置时的缩放与左上角偏移
   private targetTransform(key: string): number[] {
     const w: number = this.pageWidth > 0 ? this.pageWidth : 360;
     const h: number = this.pageHeight > 0 ? this.pageHeight - this.statusInset - this.gestureInset : 800;
     const rect: number[] | undefined = this.thumbRects.get(key);
     if (rect === undefined || rect.length !== 4 || rect[2] <= 1) {
-      return [0.28, 0, 0];
+      return [0.36, 0, 0];
     }
     let s: number = rect[2] / w;
     if (s < 0.05) {
@@ -8656,16 +8848,65 @@ struct Index {
     return [s, cx - w / 2, cy - h / 2];
   }
 
+  // 只渲染当前图片及相邻两张，左右滑动时邻居已提前加载，保证跟手连续
+  private previewWindow(): number[] {
+    const list: number[] = [];
+    for (let i = this.previewIndex - 1; i <= this.previewIndex + 1; i++) {
+      if (i >= 0 && i < this.previewUrls.length) {
+        list.push(i);
+      }
+    }
+    return list;
+  }
+
+  private previewThumbAt(index: number): string {
+    if (index >= 0 && index < this.previewThumbs.length && this.previewThumbs[index] !== '') {
+      return this.previewThumbs[index];
+    }
+    if (index >= 0 && index < this.previewUrls.length) {
+      return this.previewUrls[index];
+    }
+    return '';
+  }
+
+  private previewStripPad(): number {
+    const n: number = this.previewUrls.length;
+    if (n <= 0) { return 12; }
+    const content: number = n * 44 + (n - 1) * 8;
+    return Math.max(12, (this.pageWidth - content) / 2);
+  }
+
+  private previewStripOffset(index: number): number {
+    const n: number = this.previewUrls.length;
+    const content: number = n * 44 + (n - 1) * 8;
+    const pad: number = this.previewStripPad();
+    if (content + pad * 2 <= this.pageWidth) { return 0; }
+    const center: number = pad + index * (44 + 8) + 22;
+    const maxOffset: number = Math.max(0, content + pad * 2 - this.pageWidth);
+    return Math.max(0, Math.min(maxOffset, center - this.pageWidth / 2));
+  }
+
+  private scrollPreviewStrip(index: number, animated: boolean): void {
+    const offset: number = this.previewStripOffset(index);
+    try {
+      this.previewStripScroller.scrollTo({ xOffset: offset, yOffset: 0, animation: animated });
+    } catch (err) {
+    }
+  }
+
   private openPreview(src: ResourceStr, key: string): void {
     const t: number[] = this.targetTransform(key);
     this.previewSrc = src;
     this.previewKey = key;
     this.previewClosing = false;
-    this.previewScale = t[0];
-    this.previewTx = 0;
-    this.previewTy = 0;
-    this.viewerX = t[1];
-    this.viewerY = t[2];
+    this.heroScale = t[0];
+    this.heroX = t[1];
+    this.heroY = t[2];
+    this.previewZoom = 1;
+    this.previewPanX = 0;
+    this.previewPanY = 0;
+    this.previewDragX = 0;
+    this.previewDragY = 0;
     this.backdropAlpha = 0;
     this.previewOpen = true;
     this.updateSystemBars();
@@ -8674,46 +8915,120 @@ struct Index {
       if (!this.previewOpen || this.previewClosing || this.previewSequence !== sequence) {
         return;
       }
-      this.getUIContext().animateTo({ duration: this.animEnabled ? 220 : 0, curve: Curve.FastOutSlowIn }, () => {
+      this.scrollPreviewStrip(this.previewIndex, false);
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 240 : 0, curve: Curve.FastOutSlowIn }, () => {
         this.backdropAlpha = 1;
-        this.previewScale = 1;
-        this.viewerX = 0;
-        this.viewerY = 0;
+        this.heroScale = 1;
+        this.heroX = 0;
+        this.heroY = 0;
       });
     }));
   }
 
-  private resetPreviewSwipe(): void {
-    this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: curves.interpolatingSpring(0, 1, 430, 38) }, () => {
-      this.previewSwipeY = 0;
+  private commitPreviewIndex(index: number): void {
+    this.previewIndex = index;
+    this.previewKey = 'p_' + this.previewGroup + '_' + index;
+    this.previewSrc = index >= 0 && index < this.previewUrls.length ? this.previewUrls[index] : '';
+    this.previewDragX = 0;
+    this.previewDragY = 0;
+    this.previewZoom = 1;
+    this.previewPanX = 0;
+    this.previewPanY = 0;
+    this.backdropAlpha = 1;
+    this.scrollPreviewStrip(index, true);
+  }
+
+  // 松手后回到原位（横向滑不够远或纵向下滑未过阈值）
+  private springPreviewDrag(): void {
+    this.getUIContext().animateTo({
+      duration: this.animEnabled ? 200 : 0,
+      curve: curves.interpolatingSpring(0, 1, 430, 38)
+    }, () => {
+      this.previewDragX = 0;
+      this.previewDragY = 0;
+      this.backdropAlpha = 1;
     });
   }
 
-  private previewGo(index: number): void {
-    if (index < 0 || index >= this.previewUrls.length || index === this.previewIndex) {
-      this.resetPreviewSwipe();
+  // 横向切换：先把当前页滑出/相邻页滑入，结束后无跳变地提交新下标
+  private settlePreviewSwipe(target: number, width: number): void {
+    const seq: number = this.previewSequence;
+    const endX: number = (this.previewIndex - target) * width;
+    if (!this.animEnabled) {
+      this.commitPreviewIndex(target);
       return;
     }
+    this.getUIContext().animateTo({
+      duration: 230,
+      curve: Curve.FastOutSlowIn,
+      onFinish: () => {
+        if (seq !== this.previewSequence || !this.previewOpen || this.previewClosing) { return; }
+        this.commitPreviewIndex(target);
+      }
+    }, () => {
+      this.previewDragX = endX;
+      this.previewDragY = 0;
+    });
+  }
 
-    this.previewSwipeY = 0;
-    this.previewIndex = index;
-    this.previewSrc = this.previewUrls[index];
-    this.previewKey = 'p_' + this.previewGroup + '_' + index;
-    this.previewScale = 1;
-    this.previewTx = 0;
-    this.previewTy = 0;
+  private previewJumpTo(index: number): void {
+    if (!this.previewOpen || this.previewClosing || index < 0 || index >= this.previewUrls.length ||
+      index === this.previewIndex) {
+      return;
+    }
+    this.previewSequence++;
+    this.commitPreviewIndex(index);
+  }
+
+  private resetPreviewZoom(animated: boolean = true): void {
+    this.getUIContext().animateTo({
+      duration: animated && this.animEnabled ? 150 : 0,
+      curve: Curve.FastOutSlowIn
+    }, () => {
+      this.previewZoom = 1;
+      this.previewPanX = 0;
+      this.previewPanY = 0;
+    });
   }
 
   private togglePreviewZoom(): void {
-    if (this.previewScale > 1.01) {
-      this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: Curve.FastOutSlowIn }, () => {
-        this.previewScale = 1;
-        this.previewTx = 0;
-        this.previewTy = 0;
-      });
+    if (!this.previewOpen || this.previewClosing || this.previewDragY > 2) {
+      return;
+    }
+    if (this.previewZoom > 1.01) {
+      this.resetPreviewZoom(true);
     } else {
-      this.getUIContext().animateTo({ duration: this.animEnabled ? 150 : 0, curve: Curve.FastOutSlowIn }, () => {
-        this.previewScale = 2.2;
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 170 : 0, curve: Curve.FastOutSlowIn }, () => {
+        this.previewZoom = 2.2;
+        this.previewPanX = 0;
+        this.previewPanY = 0;
+      });
+    }
+  }
+
+  private applyPreviewPan(x: number, y: number): void {
+    const w: number = this.pageWidth > 0 ? this.pageWidth : 360;
+    const h: number = this.pageHeight > 0 ? this.pageHeight - this.statusInset - this.gestureInset : 800;
+    const maxX: number = Math.max(0, w * (this.previewZoom - 1) / 2);
+    const maxY: number = Math.max(0, h * (this.previewZoom - 1) / 2);
+    this.previewPanX = Math.max(-maxX, Math.min(maxX, x));
+    this.previewPanY = Math.max(-maxY, Math.min(maxY, y));
+  }
+
+  private settlePreviewZoom(): void {
+    if (this.previewZoom <= 1.01) {
+      this.resetPreviewZoom(true);
+      return;
+    }
+    const nx: number = this.previewPanX;
+    const ny: number = this.previewPanY;
+    this.applyPreviewPan(nx, ny);
+    if (this.previewPanX !== nx || this.previewPanY !== ny) {
+      const fx: number = this.previewPanX;
+      const fy: number = this.previewPanY;
+      this.getUIContext().animateTo({ duration: this.animEnabled ? 140 : 0, curve: Curve.FastOutSlowIn }, () => {
+        this.previewPanX = fx;
+        this.previewPanY = fy;
       });
     }
   }
@@ -8766,15 +9081,18 @@ struct Index {
     this.previewExitTimer = -1;
     this.previewOpen = false;
     this.previewClosing = false;
-    this.previewScale = 1;
-    this.viewerX = 0;
-    this.viewerY = 0;
-    this.previewTx = 0;
-    this.previewTy = 0;
-    this.previewSwipeY = 0;
+    this.heroScale = 1;
+    this.heroX = 0;
+    this.heroY = 0;
+    this.previewZoom = 1;
+    this.previewPanX = 0;
+    this.previewPanY = 0;
+    this.previewDragX = 0;
+    this.previewDragY = 0;
     this.backdropAlpha = 0;
     this.updateSystemBars();
   }
+
   private closePreview(): void {
     if (!this.previewOpen || this.previewClosing) {
       return;
@@ -8783,19 +9101,23 @@ struct Index {
     const seq = ++this.previewSequence;
     if (!this.animEnabled) { this.finishPreview(seq); return; }
     // 动画被系统中断时也要移除透明的全屏手势层。
-    this.previewExitTimer = setTimeout(() => { this.finishPreview(seq); }, 400);
+    this.previewExitTimer = setTimeout(() => { this.finishPreview(seq); }, 480);
     const t: number[] = this.targetTransform(this.previewKey);
-    this.previewTx = 0;
-    this.previewTy = 0;
+    // 缩放/平移和“缩回缩略图”放在同一段动画里完成，不再先回到中心再复原
     this.getUIContext().animateTo({
-      duration: this.animEnabled ? 180 : 0,
+      duration: this.animEnabled ? 240 : 0,
       curve: Curve.FastOutSlowIn,
       onFinish: () => { this.finishPreview(seq); }
     }, () => {
       this.backdropAlpha = 0;
-      this.previewScale = t[0];
-      this.viewerX = t[1];
-      this.viewerY = t[2];
+      this.heroScale = t[0];
+      this.heroX = t[1];
+      this.heroY = t[2];
+      this.previewZoom = 1;
+      this.previewPanX = 0;
+      this.previewPanY = 0;
+      this.previewDragX = 0;
+      this.previewDragY = 0;
     });
   }
 
@@ -8807,63 +9129,135 @@ struct Index {
         .height('100%')
         .backgroundColor('#000000')
         .opacity(this.backdropAlpha)
-      Swiper() {
-        ForEach(this.previewUrls, (url: string, index: number) => {
-          Image(url)
-            .width('100%').height('100%')
-            .objectFit(ImageFit.Contain)
-            .scale({ x: index === this.previewIndex ? this.previewScale : 1,
-              y: index === this.previewIndex ? this.previewScale : 1 })
-            .translate({ x: index === this.previewIndex ? this.previewTx : 0,
-              y: index === this.previewIndex ? this.previewTy + this.previewSwipeY : 0 })
-            .gesture(GestureGroup(GestureMode.Exclusive,
-              LongPressGesture({ fingers: 1, duration: 550 })
-                .onAction(() => { this.savePreviewImage(); }),
-              TapGesture({ count: 2 }).onAction(() => { this.togglePreviewZoom(); }),
-              TapGesture({ count: 1 }).onAction(() => {
-                if (this.previewScale <= 1.01) { this.closePreview(); }
-              })
-            ))
-            .parallelGesture(PinchGesture({ fingers: 2 })
-              .onActionStart(() => { this.previewScaleStart = this.previewScale; })
-              .onActionUpdate((event: GestureEvent) => {
-                this.previewScale = Math.max(1, Math.min(4, this.previewScaleStart * event.scale));
-                if (this.previewScale <= 1.01) {
-                  this.previewTx = 0;
-                  this.previewTy = 0;
-                }
-              }))
-            .parallelGesture(PanGesture({ fingers: 1, distance: 10 })
-              .onActionStart(() => {
-                this.previewTxStart = this.previewTx;
-                this.previewTyStart = this.previewTy;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (this.previewScale > 1.01) {
-                  const dx = this.pageWidth * (this.previewScale - 1) / 2;
-                  const dy = this.pageHeight * (this.previewScale - 1) / 2;
-                  this.previewTx = Math.max(-dx, Math.min(dx, this.previewTxStart + event.offsetX));
-                  this.previewTy = Math.max(-dy, Math.min(dy, this.previewTyStart + event.offsetY));
-                } else if (event.offsetY > Math.abs(event.offsetX) * 1.5) {
-                  this.previewSwipeY = event.offsetY;
-                }
-              })
-              .onActionEnd((event: GestureEvent) => {
-                if (this.previewScale <= 1.01 && event.offsetY > 110 &&
-                  event.offsetY > Math.abs(event.offsetX) * 1.5) {
-                  this.closePreview();
-                } else { this.resetPreviewSwipe(); }
-              })
-              .onActionCancel(() => { this.resetPreviewSwipe(); }))
-        }, (url: string, index: number) => index + '_' + url)
+        .hitTestBehavior(HitTestMode.None)
+
+      // 图片舞台：整层负责从缩略图位置放大/缩回；只渲染当前及相邻两张，提前加载邻居保证滑动连续
+      Stack() {
+        ForEach(this.previewWindow(), (i: number) => {
+          Stack() {
+            if (this.previewThumbAt(i) !== this.previewUrls[i]) {
+              Image(this.previewThumbAt(i))
+                .width('100%').height('100%')
+                .objectFit(ImageFit.Contain)
+                .opacity(0.92)
+                .draggable(false)
+            }
+            Image(this.previewUrls[i])
+              .width('100%').height('100%')
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+          }
+          .width('100%').height('100%')
+          .position({ x: (i - this.previewIndex) * this.pageWidth + this.previewDragX, y: 0 })
+          .scale({
+            x: i === this.previewIndex ? this.previewZoom : 1,
+            y: i === this.previewIndex ? this.previewZoom : 1
+          })
+          .translate({
+            x: i === this.previewIndex ? this.previewPanX : 0,
+            y: i === this.previewIndex ? this.previewPanY : 0
+          })
+        }, (i: number) => 'pv_stage_' + i + '_' + this.previewUrls[i])
       }
       .width('100%').height('100%')
-      .position({ x: this.viewerX, y: this.viewerY })
-      .index(this.previewStart)
-      .loop(false).indicator(false).cachedCount(1)
-      .disableSwipe(this.previewScale > 1.01 || this.previewUrls.length < 2)
-      .duration(this.animEnabled ? 220 : 0)
-      .onChange((index: number) => { this.previewGo(index); })
+      .position({ x: this.heroX, y: this.heroY })
+      .scale({ x: this.heroScale, y: this.heroScale })
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        LongPressGesture({ fingers: 1, duration: 550 })
+          .onAction(() => {
+            if (!this.previewClosing) { this.savePreviewImage(); }
+          }),
+        TapGesture({ count: 2 }).onAction(() => { this.togglePreviewZoom(); }),
+        TapGesture({ count: 1 }).onAction(() => {
+          if (this.previewZoom <= 1.01 && this.previewDragY <= 2) { this.closePreview(); }
+        })
+      ))
+      .parallelGesture(PinchGesture({ fingers: 2 })
+        .onActionStart(() => { this.previewZoomStart = this.previewZoom; })
+        .onActionUpdate((event: GestureEvent) => {
+          if (this.previewClosing) { return; }
+          this.previewZoom = Math.max(1, Math.min(4, this.previewZoomStart * event.scale));
+          if (this.previewZoom <= 1.01) {
+            this.previewPanX = 0;
+            this.previewPanY = 0;
+          }
+        })
+        .onActionEnd(() => { this.settlePreviewZoom(); })
+        .onActionCancel(() => { this.settlePreviewZoom(); }))
+      .parallelGesture(PanGesture({ fingers: 1, distance: 4 })
+        .onActionStart(() => {
+          this.previewPanStartX = this.previewPanX;
+          this.previewPanStartY = this.previewPanY;
+          this.previewDragStartX = this.previewDragX;
+          this.previewDragStartY = this.previewDragY;
+          this.previewGestureMode = '';
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          if (this.previewClosing) { return; }
+          if (this.previewZoom > 1.01) {
+            this.previewGestureMode = 'pan';
+            this.applyPreviewPan(this.previewPanStartX + event.offsetX, this.previewPanStartY + event.offsetY);
+            return;
+          }
+          const dx: number = event.offsetX;
+          const dy: number = event.offsetY;
+          if (this.previewGestureMode === '') {
+            if (Math.abs(dx) < 4 && Math.abs(dy) < 4) { return; }
+            this.previewGestureMode = Math.abs(dx) >= Math.abs(dy) ? 'swipe' : 'dismiss';
+          }
+          if (this.previewGestureMode === 'swipe') {
+            let nx: number = this.previewDragStartX + dx;
+            const atStart: boolean = this.previewIndex <= 0 && nx > 0;
+            const atEnd: boolean = this.previewIndex >= this.previewUrls.length - 1 && nx < 0;
+            if (atStart || atEnd) { nx = nx * 0.28; }
+            this.previewDragX = nx;
+            this.previewDragY = 0;
+          } else if (this.previewGestureMode === 'dismiss') {
+            this.previewDragY = dy;
+            this.previewDragX = dx * 0.3;
+            const progress: number = Math.min(1, Math.abs(dy) / 420);
+            this.backdropAlpha = Math.max(0.25, 1 - progress * 0.65);
+          }
+        })
+        .onActionEnd((event: GestureEvent) => {
+          if (this.previewClosing) { return; }
+          if (this.previewZoom > 1.01) {
+            this.previewGestureMode = '';
+            this.settlePreviewZoom();
+            return;
+          }
+          if (this.previewGestureMode === 'swipe') {
+            const width: number = this.pageWidth > 0 ? this.pageWidth : 360;
+            const dx: number = this.previewDragX;
+            const vx: number = event.velocityX;
+            let target: number = this.previewIndex;
+            if (dx <= -width * 0.22 || vx < -520) {
+              target = Math.min(this.previewUrls.length - 1, this.previewIndex + 1);
+            } else if (dx >= width * 0.22 || vx > 520) {
+              target = Math.max(0, this.previewIndex - 1);
+            }
+            if (target === this.previewIndex) {
+              this.springPreviewDrag();
+            } else {
+              this.settlePreviewSwipe(target, width);
+            }
+          } else if (this.previewGestureMode === 'dismiss') {
+            if (this.previewDragY > 110 || event.velocityY > 900) {
+              this.closePreview();
+            } else {
+              this.springPreviewDrag();
+            }
+          } else {
+            this.springPreviewDrag();
+          }
+          this.previewGestureMode = '';
+        })
+        .onActionCancel(() => {
+          if (!this.previewClosing) {
+            this.previewGestureMode = '';
+            if (this.previewZoom <= 1.01) { this.springPreviewDrag(); }
+          }
+        }))
 
       // 图片序号：如 2 / 9
       if (this.previewUrls.length > 1) {
@@ -8872,42 +9266,66 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor('#FFFFFF')
           .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-          .backgroundColor('#B3000000')
+          .backgroundColor('#99000000')
           .borderRadius(14)
-          .position({ left: 18, top: 50 })
+          .position({ left: 16, top: 14 })
           .opacity(this.backdropAlpha)
+          .hitTestBehavior(HitTestMode.None)
       }
-      // 关闭按钮
-      Text('✕')
-        .fontSize(16)
-        .fontColor('#FFFFFF')
-        .width(36)
-        .height(36)
-        .textAlign(TextAlign.Center)
-        .backgroundColor('#B3000000')
-        .borderRadius(18)
-        .position({ right: 18, top: 48 })
-        .opacity(this.backdropAlpha)
-        .onClick(() => {
-          this.closePreview();
-        })
-      // 操作提示
-      Text(this.previewScale > 1.01
-        ? Math.round(this.previewScale * 100) + '% · 拖动查看 · 双击还原'
-        : (this.previewUrls.length > 1 ? '左右滑动切换 · 双击放大 · 下滑关闭 · 长按保存' : '双击放大 · 下滑关闭 · 长按保存'))
-        .fontSize(12)
-        .fontColor('#FFFFFF')
-        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-        .backgroundColor('#BB121212').borderRadius(18)
-        .constraintSize({ maxWidth: '94%' })
-        .textAlign(TextAlign.Center)
-        .align(Alignment.Center)
-        .offset({ y: '42%' })
-        .hitTestBehavior(HitTestMode.None)
 
-        .opacity(this.backdropAlpha)
+      // 关闭按钮
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(17)
+          .fontColor(['#FFFFFF'])
+          .fontWeight(FontWeight.Medium)
+      }
+      .width(36).height(36).borderRadius(18)
+      .backgroundColor('#99000000')
+      .position({ right: 16, top: 12 })
+      .opacity(this.backdropAlpha)
+      .onClick(() => {
+        this.closePreview();
+      })
+
+      // 底部：全部图片的缩略图条，当前图片稍微放大；原操作提示已移除
+      if (this.previewUrls.length > 0) {
+        Scroll(this.previewStripScroller) {
+          Row({ space: 8 }) {
+            ForEach(this.previewUrls, (url: string, index: number) => {
+              Stack({ alignContent: Alignment.Center }) {
+                Image(this.previewThumbAt(index))
+                  .width(44).height(44)
+                  .objectFit(ImageFit.Cover)
+                  .borderRadius(8)
+                  .opacity(index === this.previewIndex ? 1 : 0.72)
+                  .border({ width: index === this.previewIndex ? 2 : 0, color: '#FFFFFF' })
+                  .scale({ x: index === this.previewIndex ? 1.22 : 1, y: index === this.previewIndex ? 1.22 : 1 })
+                  .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
+              }
+              .width(44).height(48)
+              .onClick(() => {
+                this.previewJumpTo(index);
+              })
+            }, (url: string, index: number) => 'pv_thumb_' + index + '_' + url)
+          }
+          .padding({ left: this.previewStripPad(), right: this.previewStripPad() })
+        }
+        .width('100%')
+        .height(56)
+        .position({ left: 0, bottom: 18 })
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .opacity(this.previewZoom > 1.01 ? 0 : this.backdropAlpha)
+        .hitTestBehavior(this.previewZoom > 1.01 ? HitTestMode.None : HitTestMode.Default)
+        .onAppear(() => {
+          this.scrollPreviewStrip(this.previewIndex, false);
+        })
+      }
     }
     .width('100%')
     .height('100%')
+    .clip(true)
   }
 }

@@ -522,11 +522,14 @@ test('my page and other profiles continue beyond 20, deduplicate pinned items an
     api.getUserPosts=async(name,limit,cursor)=>cursor===null?
       {posts:rows(0,20),loadMoreKey:{lastId:'19'}}:{posts:rows(19,22),loadMoreKey:null};
     await load(true);
-    assert.equal(page.postCountText(-1,page[key].length,page[key+'HasMore'],false),'20+');
+    assert.equal(page.postCountText(-1,page[key].length,page[key+'HasMore'],false),'…');
+    assert.equal(page.postCountHint(-1,page[key].length,page[key+'HasMore'],false),'');
     await load(false);
     assert.equal(page[key+'Source'].data.length,41);
     assert.equal(page.postCountText(-1,page[key].length,page[key+'HasMore'],false),'41');
+    assert.equal(page.postCountHint(-1,page[key].length,page[key+'HasMore'],false),'共 41 条');
     assert.equal(page.postCountText(82,41,true,false),'82');
+    assert.equal(page.postCountHint(82,41,true,false),'共 82 条');
     assert.equal(page.postCountText(-1,0,false,false),'0');
   }
 });
@@ -576,6 +579,14 @@ test('hiding stories invalidates in-flight requests, skips refresh and persists 
   assert.equal(page.storyGroups.length,0);await page.loadStories(true);assert.equal(calls,1);
   page.setAutoHideBar(true);assert.deepEqual(saved,{showStories:false,autoHideBar:true});
   page.setShowStories(true);assert.equal(calls,2);resolve([]);
+});
+test('story header stays hidden when scrolling back up until the list returns to top',()=>{
+  const {page}=fixture();
+  Object.assign(page,{activeTab:0,headerCollapsed:false,lastFeedOffset:0,feedTravel:0});
+  for(let i=0;i<6;i++) page.trackFeed(100);
+  assert.equal(page.headerCollapsed,true);
+  page.trackFeed(-180); assert.equal(page.headerCollapsed,true);
+  page.trackFeed(-100); assert.equal(page.headerCollapsed,true);
 });
 test('all four tabs delay reveal, cancel it on the next fling and reset on hide',()=>{
   const {page,jobs}=fixture();
