@@ -20,6 +20,9 @@ const names = [
   'loadFeed', 'stopPolling', 'switchLoginMode', 'isValidPhone', 'loginBySms', 'sendSms', 'stopSmsTimer',
   'syncSmsTimer', 'createSessionAndPoll', 'schedulePoll', 'checkLogin', 'startQrLogin',
   'stopStoryTimer', 'restartStoryTimer', 'openStorySheet', 'closeStorySheet', 'onPageHide', 'onPageShow',
+  'barScrolling','setShowStories','setAutoHideBar','loadStories','postCountText','postCountHint',
+  'loadMyPosts','profilePage','loadMoreMyPosts','prefetchMyPosts','loadUserPosts','nearProfileEnd',
+  'cancelPostCount','countPosts','myUsername',
   'switchTab', 'refreshHome', 'cancelFeedRefresh', 'trackFeed', 'finishPreview', 'changeStory','activeStory','nextStory','prevStory', 'darkNow', 'pc', 'isYellow', 'accentBg', 'onAccent', 'accentInk', 'pageBg'
 ];
 const script = stripTypeScriptTypes(brand + '\nclass Page {\n' + names.map(n => method(index,n)).join('\n') +
@@ -37,6 +40,7 @@ function fixture() {
   });
   const page = Object.assign(new env.Page(), {
     qrEpoch: 0, loginTimer: -1, smsTimer: -1, smsCountdown: 0, smsDeadline: 0, loginMode: 'phone',
+    showStories:true, loadActiveStoryComments(){}, storiesSeq:0, profileLoaded:true,
     phoneNumber: '13800000000', smsSending: false, smsLoginBusy: false, pageActive: true,
     blurInput() {}, toast() {}, feed: [], feedSource: { setItems(items) { this.items = items; } },
     feedCursor: null, sessionEpoch: 1, storyTimer: -1, storyStartTimer: -1, storySheetMode: '',
@@ -167,7 +171,7 @@ test('story sheet and background pause progression and resume remaining time', (
   Object.assign(page,{ storyOpen:true, storyViewerStories:[{}], nextStory:()=>next++ });
   page.restartStoryTimer();
   advance(2000);
-  page.openStorySheet('likes');
+  page.openStorySheet();
   advance(7000);
   assert.equal(page.storyProgress,0.4);
   page.closeStorySheet();
@@ -183,6 +187,7 @@ test('story sheet and background pause progression and resume remaining time', (
 const normal = source('model/Normalize.ets').split("from '../util/TimeUtil';")[1].replaceAll('export ', '');
 const detailMethods = [
   'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments',
+  'openSharedLink',
   'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','isSaved','saveSearches',
   'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
 ];
@@ -329,12 +334,12 @@ test('history deduplicates successful queries, keeps eight and clears',async()=>
 test('web links navigate directly and never include tracking parameters or enter search history',async()=>{
   const {page,api,calls,writes}=detailFixture();
   api.search=async()=>assert.fail('unexpected search');
-  page.openDetailById=page.openTopic=page.openUser=id=>calls.push(id);
+  page.openDetailById=page.openTopic=page.openUser=page.viewRepost=id=>calls.push(id);
   for (const route of ['originalPost/a','topic/b','user/c','repost/d']) {
     page.keyword='https://web.okjike.com/'+route+'?from=test';
     await page.doSearch();
   }
-  assert.deepEqual(calls,['a','b','c','https://web.okjike.com/repost/d']);
+  assert.deepEqual(calls,['a','b','c','d']);
   assert.equal(writes.size,0);
 });
 test('video metadata and collection notices keep their action',()=>{
@@ -495,4 +500,122 @@ test('story list deduplicates users, tolerates missing rows and limits concurren
     async getUserStories(username){n++;max=Math.max(max,++pending);await Promise.resolve();pending--;if(username==='c')throw Error();return [{}];}});
   const groups=await svc.getFollowingStories();
   assert.equal(groups.length,4);assert.equal(n,5);assert.equal(max,3);
+});
+function profiles(){
+  const {page,api}=fixture();
+  const source=()=>({setItems(data){this.data=data;}});
+  Object.assign(page,{profile:{username:'a'},userProfile:{username:'b'},activeTab:0,screen:'main',
+    myPosts:[],myPostsSeq:0,myPostsCursor:null,myPostsSource:source(),composePrefs:null,persistMyPostsCache(){},
+    userPosts:[],userPostsSeq:0,userPostsCursor:null,userPostsSource:source()});
+  return {page,api};
+}
+const rows=(from,count)=>Array.from({length:count},(_,i)=>({id:String(i+from)}));
+test('my page and other profiles continue beyond 20, deduplicate pinned items and show visible counts',async()=>{
+  for (const mine of [true,false]) {
+    const {page,api}=profiles();
+    const key=mine?'myPosts':'userPosts';
+    const load=reset=>mine?page.loadMyPosts('a',reset):page.loadUserPosts('b',reset);
+    api.getUserPosts=async(name,limit,cursor)=>cursor===null?
+      {posts:rows(0,20),loadMoreKey:{lastId:'19'}}:{posts:rows(19,22),loadMoreKey:null};
+    await load(true);
+    assert.equal(page.postCountText(-1,page[key].length,page[key+'HasMore'],false),'20+');
+    await load(false);
+    assert.equal(page[key+'Source'].data.length,41);
+    assert.equal(page.postCountText(-1,page[key].length,page[key+'HasMore'],false),'41');
+    assert.equal(page.postCountText(82,41,true,false),'82');
+    assert.equal(page.postCountText(-1,0,false,false),'0');
+  }
+});
+test('a failed refresh preserves the cursor and retry is allowed, even for cache-only data',async()=>{
+  const {page,api}=profiles();
+  page.composePrefs={get:async()=>JSON.stringify(rows(0,20))};
+  api.getUserPosts=async()=>{throw Error('offline')};
+  await page.loadMyPosts('a',true);
+  assert.equal(page.myPosts.length,20);
+  assert.equal(page.myPostsFailed,true);
+  api.getUserPosts=async()=>({posts:rows(0,20),loadMoreKey:{lastId:'19'}});
+  await page.loadMyPosts('a',true);
+  api.getUserPosts=async()=>{throw Error()};
+  await page.loadMyPosts('a',true);
+  assert.equal(page.myPostsCursor.lastId,'19');
+  assert.equal(page.myPostsHasMore,true);
+  api.getUserPosts=async()=>({posts:rows(20,1),loadMoreKey:null});
+  await page.loadMyPosts('a',false);
+  assert.equal(page.myPosts.length,21);
+  assert.equal(page.myPostsFailed,false);
+});
+test('a duplicate-only page advances, repeated cursor stops automatic requests',async()=>{
+  const {page,api}=profiles();
+  let calls=0;
+  api.getUserPosts=async()=>({posts:rows(0,1),loadMoreKey:{lastId:++calls===1?'b':'b'}});
+  const result=await page.profilePage('a',{lastId:'a'},rows(0,1));
+  assert.equal(result.stalled,true);assert.equal(calls,2);
+  Object.assign(page,{activeTab:3,myPostsFailed:true,myPostsHasMore:true});
+  page.nearProfileEnd(20,true);assert.equal(calls,2);
+});
+test('old profile response never unlocks a different user request',async()=>{
+  const {page,api}=profiles();
+  let finish;
+  api.getUserPosts=()=>new Promise(r=>finish=r);
+  const a=page.loadUserPosts('a',true);
+  page.userPostsSeq++;
+  finish({posts:rows(0,20),loadMoreKey:null});await a;
+  assert.equal(page.userPosts.length,0);assert.equal(page.userPostsLoading,true);
+});
+test('hiding stories invalidates in-flight requests, skips refresh and persists both switches',async()=>{
+  const {page,api}=fixture();
+  const saved={};page.persistSetting=(k,v)=>saved[k]=v;
+  let resolve,calls=0;
+  api.getFollowingStories=()=>{calls++;return new Promise(r=>resolve=r)};
+  const pending=page.loadStories(true);
+  page.setShowStories(false);resolve([{userId:'stale'}]);await pending;
+  assert.equal(page.storyGroups.length,0);await page.loadStories(true);assert.equal(calls,1);
+  page.setAutoHideBar(true);assert.deepEqual(saved,{showStories:false,autoHideBar:true});
+  page.setShowStories(true);assert.equal(calls,2);resolve([]);
+});
+test('only the active tab controls the floating bar, stopping or leaving reveals it',()=>{
+  const {page}=fixture();
+  Object.assign(page,{screen:'main',autoHideBar:true,barHidden:false,activeTab:0});
+  for(let tab=0;tab<4;tab++){
+    page.activeTab=tab;page.barScrolling(tab,true);assert.equal(page.barHidden,true);
+    page.barScrolling((tab+1)%4,false);assert.equal(page.barHidden,true);
+    page.barScrolling(tab,false);assert.equal(page.barHidden,false);
+  }
+  page.barScrolling(3,true);page.onPageHide();assert.equal(page.barHidden,false);
+  page.themeMode='light';
+  for(const key of ['forest','yellow']){page.accentStyle=key;assert.equal(page.pageBg(),'#FFFFFF');}
+});
+test('no web client shortcuts or liker entries remain, shared external links still work',async()=>{
+  assert.doesNotMatch(index,/网页版|赞过的人|本机收藏/);
+  const {page,calls}=detailFixture();
+  page.openTopic=id=>calls.push(id);
+  page.openSharedLink('https://web.okjike.com/topic/abc');
+  page.openSharedLink('https://web.okjike.com/');
+  page.openSharedLink('https://example.org/path');
+  assert.deepEqual(calls,['abc','https://example.org/path']);
+});
+test('manual count skips pinned duplicates without inserting historical cards', async()=>{
+  const {page,api}=profiles();
+  Object.assign(page,{countSeq:0,myPosts:rows(0,20),myPostsCursor:{lastId:19}});
+  api.getUserPosts=async(name,limit,key)=>key.lastId===19?
+    {posts:rows(19,20),loadMoreKey:{lastId:38}}:{posts:rows(38,3),loadMoreKey:null};
+  await page.countPosts(true);
+  assert.equal(page.profilePostTotal,41);
+  assert.equal(page.myPosts.length,20);
+  assert.equal(page.myPostsCursor.lastId,19);
+  assert.equal(page.countingPosts,false);
+});
+test('cancelling a count discards late pages and repeated keys never yield a false total',async()=>{
+  const {page,api}=profiles();
+  let finish;
+  Object.assign(page,{countSeq:0,profilePostTotal:-1,myPosts:rows(0,20),myPostsCursor:{lastId:19}});
+  api.getUserPosts=()=>new Promise(r=>finish=r);
+  const pending=page.countPosts(true);
+  page.cancelPostCount();
+  finish({posts:rows(20,5),loadMoreKey:null});await pending;
+  assert.equal(page.profilePostTotal,-1);
+  api.getUserPosts=async()=>({posts:rows(20,1),loadMoreKey:{lastId:19}});
+  await page.countPosts(true);
+  assert.equal(page.profilePostTotal,-1);
+  assert.equal(page.countingPosts,false);
 });

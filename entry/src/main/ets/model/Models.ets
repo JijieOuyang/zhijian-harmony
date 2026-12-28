@@ -284,7 +284,6 @@ export interface ApiStory {
   likeCount?: number;
   commentCount?: number;
   viewerCount?: number;
-  likedUsers?: ApiUser[] | null;
   createdAt?: string;
   textLabels?: string[] | null;
 }
@@ -303,7 +302,6 @@ export interface StoryUi {
   likeCount: number;
   commentCount: number;
   viewerCount: number;
-  likedUsers: UserUi[];
   text: string;
 }
 

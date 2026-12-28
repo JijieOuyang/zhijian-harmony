@@ -890,24 +890,6 @@ export class JikeApi {
     return stories;
   }
 
-  async getStoryDetail(id: string): Promise<StoryUi> {
-    const path: string = '/1.0/stories/get?id=' + encodeURIComponent(id);
-    const response: RawResponse = await this.authed(http.RequestMethod.GET, path, null);
-    this.ensureOk(response);
-    const root: Object = this.parseObject(response.text);
-    const rec: Record<string, Object> = root as Record<string, Object>;
-    let raw: Object = root;
-    const dataObj: Object | undefined = rec['data'];
-    if (dataObj !== undefined && dataObj !== null && !Array.isArray(dataObj)) {
-      raw = dataObj;
-    }
-    const story: ApiStory = raw as ApiStory;
-    if (story.id === undefined || story.id === null || story.id === '') {
-      throw new Error('未找到该状态');
-    }
-    return toStoryUi(story);
-  }
-
   async likeStory(storyId: string, like: boolean): Promise<void> {
     if (storyId === '') {
       return;

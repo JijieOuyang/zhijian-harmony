@@ -492,15 +492,6 @@ export function toStoryUi(story: ApiStory): StoryUi {
     thumbUrl = imageUrl;
   }
   const createdAt: string = textOr(story.createdAt);
-  const likedUsers: UserUi[] = [];
-  if (story.likedUsers !== undefined && story.likedUsers !== null) {
-    for (const raw of story.likedUsers) {
-      const u: UserUi = toUserUi(raw);
-      if (u.id !== '' || u.username !== '') {
-        likedUsers.push(u);
-      }
-    }
-  }
   return {
     id: textOr(story.id),
     userId: user.id !== '' ? user.id : user.username,
@@ -515,7 +506,6 @@ export function toStoryUi(story: ApiStory): StoryUi {
     likeCount: numberOr(story.likeCount),
     commentCount: numberOr(story.commentCount),
     viewerCount: numberOr(story.viewerCount),
-    likedUsers: likedUsers,
     text: storyTextOf(story)
   };
 }
