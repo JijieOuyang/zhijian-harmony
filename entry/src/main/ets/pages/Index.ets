@@ -242,6 +242,8 @@ struct Index {
 
   // 沉浸光感/系统材质（API 26 起且设备支持时生效；否则回退为白底/深色底模糊玻璃）
   @State hasGlass: boolean = false;
+  private readonly supportsFloatingMaterial: boolean =
+    deviceInfo.sdkApiVersion >= 26 && uiMaterial.isImmersiveMaterialSupported();
   private glassPanel: uiMaterial.ImmersiveMaterial | undefined = undefined;
   private glassBar: uiMaterial.ImmersiveMaterial | undefined = undefined;
   // 首页动态列表滚动控制器：单击底栏「关注」时回到顶部并刷新
@@ -883,7 +885,7 @@ struct Index {
   }
 
   private initGlass(): void {
-    if (deviceInfo.sdkApiVersion >= 26 && uiMaterial.isImmersiveMaterialSupported()) {
+    if (!this.emulator && this.supportsFloatingMaterial) {
       this.hasGlass = true;
       const d: boolean = this.darkNow();
       // 提高磨砂模糊档位，同时下调 tint 透明度：内容仍可透出，但背景细节被更柔和地糊开
@@ -4283,7 +4285,7 @@ struct Index {
         barWidth: { smallBarWidth: '90%', mediumBarWidth: '90%', largeBarWidth: 520 },
         barBottomMargin: 16,
         maskColor: Color.Transparent,
-        systemMaterial: this.hasGlass ? this.navigationMaterial(this.glassLevel) : undefined
+        systemMaterial: this.supportsFloatingMaterial ? this.navigationMaterial(this.glassLevel) : undefined
       })
       .animationDuration(0)
       .onContentWillChange((_from: number, to: number) => to !== 2)
@@ -4294,6 +4296,8 @@ struct Index {
       .translate({ y: this.barHidden ? 104 : 0 })
       .opacity(this.barHidden ? 0 : 1)
       .animation({ duration: this.animEnabled ? (this.barHidden ? 140 : 200) : 0, curve: Curve.FastOutSlowIn })
+      .visibility(this.screen === 'main' && !this.storyOpen && !this.storyComposeOpen && !this.previewOpen &&
+        !this.videoOpen && !this.repostOpen ? Visibility.Visible : Visibility.Hidden)
       .hitTestBehavior(this.barHidden ? HitTestMode.None : HitTestMode.Default)
     }
     .width('100%')
@@ -5927,16 +5931,7 @@ struct Index {
       .width('94%')
       .height('94%')
       .borderRadius(32)
-      .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
-      .backgroundEffect(this.bottomGlassEffect())
-      .linearGradient({
-        angle: 180,
-        colors: this.hasGlass
-          ? [['#00000000', 0.0], ['#00000000', 1.0]]
-          : (this.darkNow()
-            ? [['#733A3A40', 0.0], ['#401F1F22', 0.35], ['#26141416', 0.72], ['#3D2C2C2E', 1.0]]
-            : [['#B8FFFFFF', 0.0], ['#5CFFFFFF', 0.32], ['#33E6EEF8', 0.72], ['#4DFFFFFF', 1.0]])
-      })
+      .backgroundColor(this.cardBg())
       .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
       .shadow({ radius: 32, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 10 })
       .clip(true)
