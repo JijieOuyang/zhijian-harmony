@@ -1,5 +1,5 @@
 import { AccentPicker, BranchBirds, paletteFor } from './Brand';
-import { abilityAccessCtrl, common, ConfigurationConstant } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { resourceManager } from '@kit.LocalizationKit';
 import { FrameCallback, curves, KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
@@ -373,6 +373,10 @@ struct Index {
   private storyTimer: number = -1;
   private storyStartTimer: number = -1;
   @State storySheetMode: string = '';
+  private storyCommentsSeq: number = 0;
+  private storyCommentCursor: Object | null = null;
+  private storyCommentCursors: Set<string> = new Set();
+  @State storyCommentsHasMore: boolean = false;
   @State storyComments: CommentUi[] = [];
   @State storyCommentsLoading: boolean = false;
   @State storyCommentsError: string = '';
@@ -403,6 +407,21 @@ struct Index {
   @State discoverLoaded: boolean = false;
   private discoverCursor: Object | null = null;
   private discoverSeq: number = 0;
+  private discoverCursors: Set<string> = new Set();
+  private noticeCursors: Set<string> = new Set();
+  private topicCursors: Set<string> = new Set();
+  private userListCursors: Set<string> = new Set();
+
+  // 仅在一页成功后推进游标。保留失败页供手动重试，同时拦住 A → B → A 循环。
+  private hasNextPage(keys: Set<string>, reset: boolean, next: Object | null, count: number): boolean {
+    if (reset) { keys.clear(); }
+    if (next === null || !count) { return false; }
+    const key = JSON.stringify(next);
+    if (keys.has(key)) { return false; }
+    keys.add(key);
+    return true;
+  }
+
   private discoverScroller: Scroller = new Scroller();
 
   // 通知
@@ -520,6 +539,14 @@ struct Index {
   @State repostTarget: PostUi = emptyPostUi();
   @State repostText: string = '';
   @State repostSending: boolean = false;
+
+  private appVersion(): string {
+    try {
+      return '枝间  v' + bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
+    } catch (_) {
+      return '枝间';
+    }
+  }
 
   aboutToAppear(): void {
     try {
@@ -1388,6 +1415,10 @@ struct Index {
     this.profilePostTotal = -1;
     this.myPostsFailed = false;
     this.mineKeys.clear();
+    this.discoverCursors.clear();
+    this.noticeCursors.clear();
+    this.topicCursors.clear();
+    this.userListCursors.clear();
     this.userKeys.clear();
     this.bookmarkQuery = '';
     this.userPostsFailed = false;
@@ -1411,6 +1442,11 @@ struct Index {
     this.storySheetMode = '';
     this.storyLikeBusy = false;
     this.storyOpen = false;
+    this.storyPublishing = false;
+    this.storyCommentsSeq++;
+    this.storyCommentsLoading = false;
+    this.repostSending = false;
+    this.repostOpen = false;
     this.storyComposeOpen = false;
     this.storyViewerStories = [];
     this.storyComments = [];
@@ -1731,41 +1767,58 @@ struct Index {
     if (active.id === '' || this.storyLikeBusy) {
       return;
     }
+    const epoch = this.sessionEpoch;
     this.storyLikeBusy = true;
     const target: boolean = !active.liked;
     try {
       await JikeApi.get().likeStory(active.id, target);
+      if (epoch !== this.sessionEpoch) { return; }
       const next: StoryUi = this.copyStory(active);
       next.liked = target;
       next.likeCount = Math.max(0, active.likeCount + (target ? 1 : -1));
       this.applyStoryUpdate(next);
     } catch (err) {
       const e: Error = err as Error;
+      if (epoch !== this.sessionEpoch) { return; }
       this.toast('点赞失败：' + (e.message !== undefined ? e.message : '请稍后再试'));
     }
     this.storyLikeBusy = false;
   }
 
-  private async loadActiveStoryComments(): Promise<void> {
-    const story: StoryUi = this.activeStory();
-    if (story.id === '') {
-      return;
-    }
+  private async loadActiveStoryComments(more: boolean = false): Promise<void> {
+    const story = this.activeStory();
+    if (!story.id || !this.storyOpen || this.storySheetMode !== 'comments') { return; }
+    if (more && (this.storyCommentsLoading || !this.storyCommentsHasMore)) { return; }
+    const seq = ++this.storyCommentsSeq;
     this.storyCommentsLoading = true;
     this.storyCommentsError = '';
-    this.storyComments = [];
-    try {
-      const page = await JikeApi.get().getStoryComments(story.id, null);
-      if (this.storyOpen && this.storySheetMode === 'comments' && this.activeStory().id === story.id) {
-        this.storyComments = page.comments;
-      }
-    } catch (err) {
-      const e: Error = err as Error;
-      if (this.storyOpen && this.storySheetMode === 'comments' && this.activeStory().id === story.id) {
-        this.storyCommentsError = e.message !== undefined ? e.message : '评论加载失败';
-      }
+    if (!more) {
+      this.storyComments = [];
+      this.storyCommentCursor = null;
+      this.storyCommentsHasMore = false;
     }
-    this.storyCommentsLoading = false;
+    try {
+      const page = await JikeApi.get().getStoryComments(story.id, this.storyCommentCursor);
+      if (seq !== this.storyCommentsSeq || !this.storyOpen || this.storySheetMode !== 'comments' ||
+        this.activeStory().id !== story.id) { return; }
+      const rows = this.storyComments.slice();
+      const seen = new Set<string>(rows.map((c: CommentUi) => c.id));
+      for (const comment of page.comments) {
+        if (!comment.id || !seen.has(comment.id)) {
+          seen.add(comment.id);
+          rows.push(comment);
+        }
+      }
+      this.storyComments = rows;
+      this.storyCommentCursor = page.loadMoreKey;
+      this.storyCommentsHasMore = this.hasNextPage(this.storyCommentCursors, !more, page.loadMoreKey, page.comments.length);
+    } catch (err) {
+      if (seq !== this.storyCommentsSeq || !this.storyOpen || this.storySheetMode !== 'comments' ||
+        this.activeStory().id !== story.id) { return; }
+      this.storyCommentsError = (err as Error).message || '评论加载失败';
+    } finally {
+      if (seq === this.storyCommentsSeq) { this.storyCommentsLoading = false; }
+    }
   }
 
   private openStorySheet(): void {
@@ -1782,6 +1835,8 @@ struct Index {
       return;
     }
     this.storySheetMode = '';
+    this.storyCommentsSeq++;
+    this.storyCommentsLoading = false;
     this.restartStoryTimer(true);
   }
 
@@ -1876,12 +1931,14 @@ struct Index {
     if (this.storyPublishing) {
       return;
     }
+    const epoch = this.sessionEpoch;
     try {
       const picker = new photoAccessHelper.PhotoViewPicker();
       const options = new photoAccessHelper.PhotoSelectOptions();
       options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
       options.maxSelectNumber = 1;
       const result = await picker.select(options);
+      if (epoch !== this.sessionEpoch || this.screen !== 'main') { return; }
       if (result.photoUris !== undefined && result.photoUris.length > 0) {
         this.blurInput();
         this.storyComposeUri = result.photoUris[0];
@@ -1924,10 +1981,14 @@ struct Index {
       return;
     }
     this.blurInput();
+    const epoch = this.sessionEpoch;
+    const caption = this.storyComposeText;
     this.storyPublishing = true;
     try {
       const key: string = await JikeApi.get().uploadStoryImage(this.storyComposeUri);
-      await JikeApi.get().createStory(key, this.storyComposeText);
+      if (epoch !== this.sessionEpoch) { return; }
+      await JikeApi.get().createStory(key, caption);
+      if (epoch !== this.sessionEpoch) { return; }
       this.storyPublishing = false;
       const hide = (): void => {
         this.storyComposeOpen = false;
@@ -1944,6 +2005,7 @@ struct Index {
       this.loadStories(true);
     } catch (err) {
       const e: Error = err as Error;
+      if (epoch !== this.sessionEpoch) { return; }
       this.storyPublishing = false;
       this.toast('发布状态失败：' + (e.message !== undefined ? e.message : '未知错误'));
     }
@@ -2380,6 +2442,7 @@ struct Index {
     if (url) {
       this.searchSeq++;
       this.searching = false;
+      this.searchingTopics = false;
       const kind = url[1].toLowerCase();
       if (kind === 'originalpost') { this.openDetailById(url[2]); }
       else if (kind === 'user') { this.openUser(url[2], '用户主页'); }
@@ -2507,9 +2570,11 @@ struct Index {
         return;
       }
       const fresh: PostUi[] = [];
+      const pageIds = new Set<string>();
       for (const raw of page.posts) {
         const ui: PostUi = toPostUi(raw);
-        if (ui.id !== '') {
+        if (ui.id !== '' && !pageIds.has(ui.id)) {
+          pageIds.add(ui.id);
           fresh.push(ui);
         }
       }
@@ -2536,7 +2601,7 @@ struct Index {
         this.discoverTopics = this.extractDiscoverTopics(this.discoverPosts);
       }
       this.discoverCursor = page.loadMoreKey;
-      this.discoverHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+      this.discoverHasMore = this.hasNextPage(this.discoverCursors, reset, page.loadMoreKey, page.posts.length);
       this.discoverLoaded = true;
     } catch (err) {
       if (seq !== this.discoverSeq) {
@@ -2557,16 +2622,18 @@ struct Index {
   }
 
   // 发现页下拉刷新：换成一批新的推荐内容，并保证官方 Refresh 指示器至少停留一小段时间
-  private refreshDiscover(): void {
+  private async refreshDiscover(): Promise<void> {
     if (this.discoverRefreshing) { return; }
     this.discoverRefreshing = true;
-    const started: number = Date.now();
-    this.loadDiscover(true).then(() => {
-      const wait: number = Math.max(0, 520 - (Date.now() - started));
-      setTimeout(() => { this.discoverRefreshing = false; }, wait);
-    }).catch(() => {
-      this.discoverRefreshing = false;
-    });
+    const epoch = this.sessionEpoch;
+    const started = Date.now();
+    try {
+      await this.loadDiscover(true);
+    } finally {
+      setTimeout(() => {
+        if (epoch === this.sessionEpoch) { this.discoverRefreshing = false; }
+      }, Math.max(0, 520 - (Date.now() - started)));
+    }
   }
 
   /* ------------------------------ 话题页 ------------------------------ */
@@ -2595,15 +2662,13 @@ struct Index {
 
   // 话题/圈子的最新动态：复用 /1.0/topics/tabs/square/feed，按 lastId 分页，可看完该话题全部最新动态
   private async loadTopic(reset: boolean): Promise<void> {
-    if (!reset && (this.topicLoading || this.topicLoadingMore || !this.topicHasMore)) {
+    if (this.topicLoading || this.topicLoadingMore || (!reset && !this.topicHasMore)) {
       return;
     }
     if (reset) {
       this.topicLoading = true;
       this.topicLoadingMore = false;
       this.topicError = '';
-      this.topicCursor = null;
-      this.topicHasMore = true;
     } else {
       this.topicLoadingMore = true;
     }
@@ -2630,7 +2695,7 @@ struct Index {
       }
       this.topicPosts = merged;
       this.topicCursor = page.loadMoreKey;
-      this.topicHasMore = page.loadMoreKey !== null && page.posts.length > 0;
+      this.topicHasMore = this.hasNextPage(this.topicCursors, reset, page.loadMoreKey, page.posts.length);
     } catch (err) {
       if (seq !== this.topicReqSeq) {
         return;
@@ -2677,6 +2742,7 @@ struct Index {
 
   private async loadNotifications(reset: boolean): Promise<void> {
     if (this.offline) { return; }
+    if (!reset && (!this.noticesHasMore || this.noticeCursor === null)) { return; }
     if (this.noticesLoading) {
       if (reset) {
         this.toast('正在刷新，请稍候');
@@ -2689,27 +2755,17 @@ struct Index {
     try {
       const page = await JikeApi.get().getNotifications(20, reset ? null : this.noticeCursor);
       if (epoch !== this.sessionEpoch) { return; }
-      if (reset) {
-        this.notices = page.items;
-      } else {
-        const seen: Set<string> = new Set();
-        for (const old of this.notices) {
-          seen.add(old.id);
+      const merged: NoticeUi[] = reset ? [] : this.notices.slice();
+      const seen = new Set<string>(merged.map((n: NoticeUi) => n.id));
+      for (const item of page.items) {
+        if (!item.id || !seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
         }
-        const merged: NoticeUi[] = [];
-        for (const old of this.notices) {
-          merged.push(old);
-        }
-        for (const item of page.items) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            merged.push(item);
-          }
-        }
-        this.notices = merged;
       }
+      this.notices = merged;
       this.noticeCursor = page.loadMoreKey;
-      this.noticesHasMore = page.loadMoreKey !== null && page.items.length > 0;
+      this.noticesHasMore = this.hasNextPage(this.noticeCursors, reset, page.loadMoreKey, page.items.length);
       this.refreshUnread();
     } catch (err) {
       if (epoch !== this.sessionEpoch) { return; }
@@ -2725,16 +2781,18 @@ struct Index {
   }
 
   // 通知页下拉刷新
-  private refreshNotices(): void {
+  private async refreshNotices(): Promise<void> {
     if (this.noticesRefreshing) { return; }
     this.noticesRefreshing = true;
-    const started: number = Date.now();
-    this.loadNotifications(true).then(() => {
-      const wait: number = Math.max(0, 520 - (Date.now() - started));
-      setTimeout(() => { this.noticesRefreshing = false; }, wait);
-    }).catch(() => {
-      this.noticesRefreshing = false;
-    });
+    const epoch = this.sessionEpoch;
+    const started = Date.now();
+    try {
+      await this.loadNotifications(true);
+    } finally {
+      setTimeout(() => {
+        if (epoch === this.sessionEpoch) { this.noticesRefreshing = false; }
+      }, Math.max(0, 520 - (Date.now() - started)));
+    }
   }
 
   private async refreshUnread(): Promise<void> {
@@ -2799,7 +2857,7 @@ struct Index {
     else { keys.add(JSON.stringify(cursor)); }
     if (page.next !== null && keys.has(JSON.stringify(page.next))) { page.stalled = true; }
   }
-  private async refreshProfile(): Promise<void> {
+  private async refreshProfile(waitForPosts: boolean = false): Promise<void> {
     if (this.offline) { return; }
     const seq = ++this.profileSeq;
     this.profileError = false;
@@ -2819,7 +2877,10 @@ struct Index {
       if (seq !== this.profileSeq) { return; }
       this.recordProfileVisitor();
       const myName = profile.username !== '' ? profile.username : profile.id;
-      if (!this.myPostsLoaded || this.activeTab === 3) { this.loadMyPosts(myName, true); }
+      if (!this.myPostsLoaded || this.activeTab === 3) {
+        const loading = this.loadMyPosts(myName, true);
+        if (waitForPosts) { await loading; }
+      }
     } catch (err) {
       if (seq !== this.profileSeq) { return; }
       this.profileError = true;
@@ -2832,18 +2893,18 @@ struct Index {
   }
 
   // 「我」页下拉刷新：资料与动态一起更新
-  private refreshMe(): void {
+  private async refreshMe(): Promise<void> {
     if (this.meRefreshing) { return; }
     this.meRefreshing = true;
-    const started: number = Date.now();
-    this.refreshProfile().then(() => {
-      const name: string = this.myUsername();
-      if (name !== '' && this.activeTab === 3) { this.loadMyPosts(name, true); }
-      const wait: number = Math.max(0, 520 - (Date.now() - started));
-      setTimeout(() => { this.meRefreshing = false; }, wait);
-    }).catch(() => {
-      this.meRefreshing = false;
-    });
+    const epoch = this.sessionEpoch;
+    const started = Date.now();
+    try {
+      await this.refreshProfile(true);
+    } finally {
+      setTimeout(() => {
+        if (epoch === this.sessionEpoch) { this.meRefreshing = false; }
+      }, Math.max(0, 520 - (Date.now() - started)));
+    }
   }
 
   private async loadVisitorHistory(): Promise<void> {
@@ -2999,6 +3060,7 @@ struct Index {
       if (this.preferencesReady !== null) { await this.preferencesReady; }
       if (seq !== this.visitorReqSeq) { return; }
       await this.loadVisitorHistory();
+      if (seq !== this.visitorReqSeq) { return; }
       const p: UserUi = await JikeApi.get().getProfile('');
       if (seq !== this.visitorReqSeq) { return; }
       this.profile = p;
@@ -3019,6 +3081,8 @@ struct Index {
     if (this.screen !== 'visitors') {
       return;
     }
+    this.visitorReqSeq++;
+    this.visitorLoading = false;
     this.closeTopLayer('visitors');
   }
 
@@ -3179,10 +3243,12 @@ struct Index {
     if (this.repostSending || this.repostTarget.id === '') {
       return;
     }
+    const epoch = this.sessionEpoch;
     this.repostSending = true;
     try {
-      const targetType: string = (this.repostTarget.targetAuthorName !== '' || this.repostTarget.targetContent !== '') ? 'REPOST' : 'ORIGINAL_POST';
+      const targetType: string = this.repostTarget.type === 'REPOST' ? 'REPOST' : 'ORIGINAL_POST';
       await JikeApi.get().repostPost(this.repostTarget.id, this.repostText.trim(), targetType);
+      if (epoch !== this.sessionEpoch) { return; }
       const latest: PostUi | null = this.findPostById(this.repostTarget.id);
       if (latest !== null) {
         const updated: PostUi = copyPost(latest);
@@ -3195,6 +3261,7 @@ struct Index {
       this.toast('已转发');
     } catch (err) {
       const e: Error = err as Error;
+      if (epoch !== this.sessionEpoch) { return; }
       this.toast('转发失败：' + (e.message !== undefined ? e.message : '未知错误'));
     }
     this.repostSending = false;
@@ -3211,17 +3278,22 @@ struct Index {
     if (this.composeSending) {
       return;
     }
+    this.blurInput();
+    const epoch = this.sessionEpoch;
+    const topicId = this.composeTopicId.trim();
+    const topicName = this.composeTopicName;
+    const images = this.composeImages.slice();
     this.composeSending = true;
     try {
       const keys: string[] = [];
-      for (const uri of this.composeImages) {
+      for (const uri of images) {
         const key: string = await JikeApi.get().uploadImage(uri);
+        if (epoch !== this.sessionEpoch) { return; }
         keys.push(key);
       }
-      await JikeApi.get().createPost(content, this.composeTopicId.trim(), keys);
-      if (this.composeTopicId.trim() !== '' && this.composeTopicName !== '') {
-        this.rememberRecentTopic(this.composeTopicId.trim(), this.composeTopicName);
-      }
+      await JikeApi.get().createPost(content, topicId, keys);
+      if (epoch !== this.sessionEpoch) { return; }
+      if (topicId && topicName) { this.rememberRecentTopic(topicId, topicName); }
       this.composeText = '';
       this.composeTopicId = '';
       this.composeTopicName = '';
@@ -3235,6 +3307,7 @@ struct Index {
       this.loadFeed(true);
     } catch (err) {
       const e: Error = err as Error;
+      if (epoch !== this.sessionEpoch) { return; }
       this.toast('发布失败：' + (e.message !== undefined ? e.message : '未知错误'));
     }
     this.composeSending = false;
@@ -3268,12 +3341,14 @@ struct Index {
         for (const value of saved as string[]) {
           try {
             const row = JSON.parse(value) as string[];
-            if (Array.isArray(row) && row.length === 4 && row.every((v: string) => typeof v === 'string') && row[0]) {
+            if (Array.isArray(row) && (row.length === 4 || row.length === 6) && row.every((v: string) => typeof v === 'string') && row[0]) {
               const item = emptyPostUi();
               item.id = row[0];
               item.type = row[1];
               item.authorName = row[2];
               item.content = row[3];
+              item.targetContent = row[4] || '';
+              item.linkTitle = row[5] || '';
               rows.push(item);
             }
           } catch (_) {}
@@ -3350,6 +3425,7 @@ struct Index {
     this.blurInput();
   }
   private openTopicPicker(): void {
+    this.composeTopicSearchSeq++;
     this.blurInput();
     this.composeTopicKeyword = '';
     this.composeTopicResults = [];
@@ -3360,9 +3436,12 @@ struct Index {
   private async searchComposeTopics(): Promise<void> {
     const kw: string = this.composeTopicKeyword.trim();
     if (kw === '') {
+      this.composeTopicSearchSeq++;
+      this.composeTopicSearching = false;
       this.composeTopicResults = [];
       return;
     }
+    if (this.composeTopicSearching) { return; }
     this.composeTopicSearchSeq = this.composeTopicSearchSeq + 1;
     const seq: number = this.composeTopicSearchSeq;
     this.composeTopicSearching = true;
@@ -3385,19 +3464,20 @@ struct Index {
   private selectComposeTopic(topicId: string, topicName: string): void {
     this.composeTopicId = topicId;
     this.composeTopicName = topicName;
-    this.composeTopicPickerOpen = false;
-    this.blurInput();
+    this.dismissTopicPicker();
     this.saveComposeDraft();
   }
 
   private clearComposeTopic(): void {
     this.composeTopicId = '';
     this.composeTopicName = '';
-    this.composeTopicPickerOpen = false;
+    this.dismissTopicPicker();
     this.saveComposeDraft();
   }
 
   private async pickComposeImages(): Promise<void> {
+    if (this.composeSending || this.screen !== 'compose') { return; }
+    const epoch = this.sessionEpoch;
     const remain: number = 9 - this.composeImages.length;
     if (remain <= 0) {
       this.toast('最多选择 9 张图片');
@@ -3409,6 +3489,7 @@ struct Index {
       opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
       opts.maxSelectNumber = remain;
       const result: photoAccessHelper.PhotoSelectResult = await picker.select(opts);
+      if (epoch !== this.sessionEpoch || this.screen !== 'compose' || this.composeSending) { return; }
       if (result.photoUris.length > 0) {
         const next: string[] = this.composeImages.slice();
         for (const uri of result.photoUris) {
@@ -3419,7 +3500,7 @@ struct Index {
         this.composeImages = next;
       }
     } catch (err) {
-      this.toast('选择图片失败');
+      if (epoch === this.sessionEpoch && this.screen === 'compose') { this.toast('选择图片失败'); }
     }
   }
 
@@ -3514,6 +3595,7 @@ struct Index {
       const posts = this.topicPosts;
       const cursor = this.topicCursor;
       const more = this.topicHasMore;
+      const cursors = new Set<string>(this.topicCursors);
       const y = this.readOffset(this.topicScroller);
       this.resumes[index] = () => {
         this.topicKey++;
@@ -3523,6 +3605,7 @@ struct Index {
         this.topicPosts = posts;
         this.topicCursor = cursor;
         this.topicHasMore = more;
+        this.topicCursors = cursors;
         this.topicLoading = false;
         this.topicLoadingMore = false;
         this.topicError = '';
@@ -3535,7 +3618,7 @@ struct Index {
       const profile = this.userProfile;
       const posts = this.userPosts;
       const cursor = this.userPostsCursor;
-        const failed = this.userPostsFailed;
+      const failed = this.userPostsFailed;
       const more = this.userPostsHasMore;
       const keys = new Set<string>(this.userKeys);
       const y = this.readOffset(this.userScroller);
@@ -3544,10 +3627,11 @@ struct Index {
         this.userReqSeq++;
         this.userPostsSeq++;
         this.userProfile = profile;
+        this.userRefreshing = false;
         this.userKeys = keys;
         this.userPosts = posts;
-          this.userPostsSource.setItems(posts);
-          this.userPostsFailed = failed;
+        this.userPostsSource.setItems(posts);
+        this.userPostsFailed = failed;
         this.userPostsCursor = cursor;
         this.userPostsHasMore = more;
         this.userLoading = false;
@@ -3567,6 +3651,7 @@ struct Index {
       const users = this.userListUsers;
       const cursor = this.userListCursor;
       const more = this.userListHasMore;
+      const cursors = new Set<string>(this.userListCursors);
       const y = this.readOffset(this.userListScroller);
       this.resumes[index] = () => {
         this.userListKey++;
@@ -3577,6 +3662,7 @@ struct Index {
         this.userListUsers = users;
         this.userListCursor = cursor;
         this.userListHasMore = more;
+        this.userListCursors = cursors;
         this.userListError = '';
         this.userListLoading = false;
         this.userListLoadingMore = false;
@@ -3597,6 +3683,7 @@ struct Index {
     const seq: number = this.userReqSeq;
     this.userProfile = emptyUserUi();
     this.userProfile.username = username;
+    this.userRefreshing = false;
     this.userProfile.screenName = screenName;
     this.userLoading = true;
     this.userError = '';
@@ -3642,8 +3729,8 @@ struct Index {
 
   private async loadUserPosts(username: string, reset: boolean): Promise<void> {
     if (this.offline) { return; }
-    if (!username || this.userPostsLoading || (!reset &&
-      (!this.userPostsHasMore || this.userPostsCursor === null))) { return; }
+    if (!username || (!reset &&
+      (this.userPostsLoading || !this.userPostsHasMore || this.userPostsCursor === null))) { return; }
     const seq = ++this.userPostsSeq;
     this.userPostsLoading = true;
     this.userPostsFailed = false;
@@ -3668,24 +3755,26 @@ struct Index {
   }
 
   // 他人主页下拉刷新
-  private refreshCurrentUser(): void {
-    if (this.userRefreshing || this.userProfile.username === '') { return; }
+  private async refreshCurrentUser(): Promise<void> {
+    if (this.userRefreshing || this.userFollowBusy || this.userLoading || this.offline) { return; }
+    const uname = this.userProfile.username;
+    if (!uname) { return; }
+    const seq = this.userReqSeq;
+    const started = Date.now();
     this.userRefreshing = true;
-    const started: number = Date.now();
-    const uname: string = this.userProfile.username;
-    JikeApi.get().getProfile(uname).then((p: UserUi) => {
-      if (this.screen !== 'user' || this.userProfile.username !== uname) {
-        this.userRefreshing = false;
-        return;
-      }
-      this.userProfile = p;
-      if (!this.userProfile.username) { this.userProfile.username = uname; }
-      this.loadUserPosts(uname, true);
-      const wait: number = Math.max(0, 520 - (Date.now() - started));
-      setTimeout(() => { this.userRefreshing = false; }, wait);
-    }).catch(() => {
-      this.userRefreshing = false;
-    });
+    try {
+      const profile = await JikeApi.get().getProfile(uname);
+      if (seq !== this.userReqSeq || this.screen !== 'user') { return; }
+      if (!profile.username) { profile.username = uname; }
+      this.userProfile = profile;
+      await this.loadUserPosts(uname, true);
+    } catch (_) {
+      if (seq === this.userReqSeq && this.screen === 'user') { this.toast('主页刷新失败，请重试'); }
+    } finally {
+      setTimeout(() => {
+        if (seq === this.userReqSeq) { this.userRefreshing = false; }
+      }, Math.max(0, 520 - (Date.now() - started)));
+    }
   }
 
   private nearProfileEnd(last: number, mine: boolean): void {
@@ -3698,7 +3787,7 @@ struct Index {
   }
 
   private async toggleFollow(): Promise<void> {
-    if (this.userFollowBusy) {
+    if (this.userFollowBusy || this.userRefreshing) {
       return;
     }
     const seq = this.userReqSeq;
@@ -3761,15 +3850,13 @@ struct Index {
   }
 
   private async loadUserList(reset: boolean): Promise<void> {
-    if (!reset && (this.userListLoadingMore || this.userListLoading || !this.userListHasMore || this.userListCursor === null)) {
+    if (this.userListLoadingMore || this.userListLoading || (!reset && (!this.userListHasMore || this.userListCursor === null))) {
       return;
     }
     const seq: number = this.userListSeq;
     if (reset) {
       this.userListLoading = true;
       this.userListError = '';
-      this.userListHasMore = false;
-      this.userListCursor = null;
     } else {
       this.userListLoadingMore = true;
     }
@@ -3782,19 +3869,19 @@ struct Index {
       const seen: Set<string> = new Set();
       if (!reset) {
         for (const u of this.userListUsers) {
-          seen.add(u.username + '|' + u.id);
+          seen.add(u.username || u.id);
         }
       }
       for (const u of page.users) {
-        const key: string = u.username + '|' + u.id;
-        if (!seen.has(key)) {
+        const key: string = u.username || u.id;
+        if (key && !seen.has(key)) {
           seen.add(key);
           merged.push(u);
         }
       }
       this.userListUsers = merged;
       this.userListCursor = page.loadMoreKey;
-      this.userListHasMore = page.loadMoreKey !== null && page.users.length > 0;
+      this.userListHasMore = this.hasNextPage(this.userListCursors, reset, page.loadMoreKey, page.users.length);
     } catch (err) {
       if (seq === this.userListSeq) {
         if (reset) {
@@ -3814,6 +3901,8 @@ struct Index {
   private openSearch(): void {
     this.blurInput();
     this.searchCategory = 0;
+    this.searchingTopics = false;
+    this.topicLookupFailed = false;
     this.keyword = '';
     this.searchPosts = [];
     this.searchUsers = [];
@@ -3889,6 +3978,9 @@ struct Index {
       return;
     }
     this.blurInput();
+    this.searchSeq++;
+    this.searching = false;
+    this.searchingTopics = false;
     this.closeTopLayer('search');
   }
 
@@ -3898,6 +3990,7 @@ struct Index {
     }
     this.userReqSeq = this.userReqSeq + 1;
     this.userPostsSeq = this.userPostsSeq + 1;
+    this.userRefreshing = false;
     this.closeTopLayer('user');
   }
 
@@ -5185,7 +5278,8 @@ struct Index {
     this.bookmarkWriting = true;
     try {
       const entries = next.map((p: PostUi) =>
-        JSON.stringify([p.id, p.type, p.authorName.slice(0, 48), (p.content || p.targetContent || p.linkTitle || '').slice(0, 120)]));
+        JSON.stringify([p.id, p.type, p.authorName.slice(0, 48), (p.content || '').slice(0, 120),
+          (p.targetContent || '').slice(0, 120), (p.linkTitle || '').slice(0, 80)]));
       if (entries.length > 0) { store.putSync('bookmarks_v1', entries); }
       else { store.deleteSync('bookmarks_v1'); }
       await store.flush();
@@ -5946,7 +6040,7 @@ struct Index {
         .color(this.pc('#E5E5EA', '#333336'))
         .strokeWidth(0.6)
 
-        if (this.storyCommentsLoading) {
+        if (this.storyCommentsLoading && !this.storyComments.length) {
           Row() {
             LoadingProgress().width(20).height(20)
             Text('正在加载评论…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
@@ -5954,7 +6048,7 @@ struct Index {
           .width('100%')
           .height(180)
           .justifyContent(FlexAlign.Center)
-        } else if (this.storyCommentsError !== '') {
+        } else if (this.storyCommentsError !== '' && !this.storyComments.length) {
           Column() {
             Text(this.storyCommentsError)
               .fontSize(12)
@@ -6018,7 +6112,16 @@ struct Index {
                 .padding({ left: 16, right: 16, top: 8, bottom: 8 })
                 .alignItems(VerticalAlign.Top)
               }
-            }, (c: CommentUi) => 'story_cm_' + c.id + '_' + c.likeCount)
+            }, (c: CommentUi, i: number) => 'story_cm_' + (c.id || String(i)) + '_' + c.likeCount)
+            if (this.storyCommentsHasMore) {
+              ListItem() {
+                Row() {
+                  Button(this.storyCommentsLoading ? '加载中…' : (this.storyCommentsError ? '加载失败，点此重试' : '加载更多评论'))
+                    .fontSize(13).height(36).fontColor(this.accentInk()).backgroundColor(this.accentSoftBg())
+                    .enabled(!this.storyCommentsLoading).onClick(() => { this.loadActiveStoryComments(true); })
+                }.width('100%').justifyContent(FlexAlign.Center).padding(8)
+              }
+            }
           }
           .width('100%')
           .height(200)
@@ -6357,6 +6460,7 @@ struct Index {
             .backgroundColor('#111111')
           TextInput({ placeholder: '添加文字（可选，最多 140 字）', text: this.storyComposeText })
             .maxLength(140)
+            .enabled(!this.storyPublishing)
             .fontSize(14)
             .fontColor(this.tc('#111111'))
             .placeholderColor(this.tc('#999999'))
@@ -6463,6 +6567,7 @@ struct Index {
           // 配文输入框紧挨着放在原动态内容下方
           Column() {
             TextArea({ placeholder: '说说你的看法…（可不填）', text: this.repostText })
+            .enabled(!this.repostSending)
               .width('100%')
               .height(140)
               .maxLength(2000)
@@ -6616,6 +6721,11 @@ struct Index {
                         .height('100%')
                         .objectFit(ImageFit.Cover)
                         .borderRadius(8)
+                        .onClick((event: ClickEvent) => {
+                          this.blurInput();
+                          this.openFromThumb(uri, this.imgKey('compose', 'draft', index), event,
+                            this.composeImages, index, 'compose_draft');
+                        })
                       Text('✕')
                         .fontSize(11)
                         .fontColor('#FFFFFF')
@@ -6776,6 +6886,7 @@ struct Index {
         .width('100%')
         .layoutWeight(1)
         .align(Alignment.TopStart)
+        .enabled(!this.composeSending)
         .edgeEffect(EdgeEffect.Spring)
       }
       .width('100%')
@@ -6959,6 +7070,8 @@ struct Index {
           .onChange((value: string) => {
             this.keyword = value;
             this.searchSeq++;
+            this.searchingTopics = false;
+            this.topicLookupFailed = false;
             this.searching = false;
             this.searchDone = false;
             this.searchError = '';
@@ -7248,7 +7361,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .padding(40)
       } else {
-        Refresh({ refreshing: $$this.discoverRefreshing }) {
+        Refresh({ refreshing: this.discoverRefreshing }) {
           List({ space: 10, scroller: this.discoverScroller }) {
             LazyForEach(this.discoverSource, (item: PostUi) => {
               ListItem() {
@@ -7261,7 +7374,9 @@ struct Index {
                   LoadingProgress().width(20).height(20)
                   Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
                 } else if (this.discoverHasMore) {
-                  Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+                  Button('加载更多').height(36).fontSize(13)
+                    .fontColor(this.accentInk()).backgroundColor(this.accentSoftBg())
+                    .onClick(() => { this.loadDiscover(false); })
                 } else {
                   Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
                 }
@@ -7396,7 +7511,9 @@ struct Index {
                 LoadingProgress().width(20).height(20)
                 Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
               } else if (this.topicHasMore) {
-                Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+                Button('加载更多').height(36).fontSize(13)
+                  .fontColor(this.accentInk()).backgroundColor(this.accentSoftBg())
+                  .onClick(() => { this.loadTopic(false); })
               } else {
                 Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
               }
@@ -7507,6 +7624,11 @@ struct Index {
           Text(this.noticeEmptyText())
             .fontSize(13)
             .fontColor(this.tc('#999999'))
+          if (!this.noticesLoading) {
+            Button('刷新通知').height(36).fontSize(13).fontColor(this.accentInk())
+              .backgroundColor(this.accentSoftBg()).margin({ top: 12 })
+              .onClick(() => { this.loadNotifications(true); })
+          }
           if (this.noticesHasMore) {
             Text(this.noticesLoading ? '加载中…' : '加载更多')
               .fontSize(13)
@@ -7524,7 +7646,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .padding(24)
       } else {
-        Refresh({ refreshing: $$this.noticesRefreshing }) {
+        Refresh({ refreshing: this.noticesRefreshing }) {
         List({ scroller: this.noticeScroller }) {
           ForEach(this.filteredNotices(), (n: NoticeUi) => {
             ListItem() {
@@ -7612,14 +7734,16 @@ struct Index {
               }
               .width('100%')
             }
-          }, (n: NoticeUi) => n.id)
+          }, (n: NoticeUi, i: number) => n.id || 'notice_' + i)
           ListItem() {
             Row() {
               if (this.noticesLoading) {
                 LoadingProgress().width(20).height(20)
                 Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
               } else if (this.noticesHasMore) {
-                Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+                Button('加载更多').height(36).fontSize(13)
+                  .fontColor(this.accentInk()).backgroundColor(this.accentSoftBg())
+                  .onClick(() => { this.loadNotifications(false); })
               } else {
                 Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
               }
@@ -7830,7 +7954,7 @@ struct Index {
             Row({ space: 12 }) {
               Image($r('app.media.icon')).width(48).height(48).borderRadius(14)
               Column({ space: 4 }) {
-                Text('枝间  v1.4.3').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                Text(this.appVersion()).fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
                 Text('在枝间，听见彼此。').fontSize(12).fontColor(this.accentInk())
               }.alignItems(HorizontalAlign.Start)
             }.width('100%').margin({ top: 12 })
@@ -7942,7 +8066,7 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .padding(24)
       } else {
-        Refresh({ refreshing: $$this.userRefreshing }) {
+        Refresh({ refreshing: this.userRefreshing }) {
         List({ scroller: this.userScroller }) {
           ListItem() {
             Column() {
@@ -7971,7 +8095,7 @@ struct Index {
                   .padding({ left: 18, right: 18 })
                   .backgroundColor(this.userProfile.following ? this.pc('#F1F2F4', '#2C2C2E') : this.accentBg())
                   .fontColor(this.userProfile.following ? this.tc('#111111') : this.onAccent())
-                  .enabled(!this.userFollowBusy)
+                  .enabled(!this.userFollowBusy && !this.userRefreshing)
                   .onClick(() => {
                     this.toggleFollow();
                   })
@@ -8192,7 +8316,9 @@ struct Index {
                 LoadingProgress().width(18).height(18)
                 Text('加载中…').fontSize(12).fontColor(this.tc('#999999')).margin({ left: 8 })
               } else if (this.userListHasMore) {
-                Text('上滑加载更多').fontSize(12).fontColor(this.tc('#AAAAAA'))
+                Button('加载更多').height(36).fontSize(13)
+                  .fontColor(this.accentInk()).backgroundColor(this.accentSoftBg())
+                  .onClick(() => { this.loadUserList(false); })
               } else {
                 Text('没有更多了').fontSize(12).fontColor(this.tc('#AAAAAA'))
               }
@@ -8431,10 +8557,15 @@ struct Index {
     .transition(this.slideXTransition())
   }
 
-  private albumUrls(): string[] {
+  private albumUrls(thumbnails: boolean = false): string[] {
     const urls: string[] = [];
     for (const post of this.myPosts) {
-      for (const url of post.imageUrls) { if (url) { urls.push(url); } }
+      for (let i = 0; i < post.imageUrls.length; i++) {
+        const url = post.imageUrls[i];
+        if (!url) { continue; }
+        const thumb = post.thumbnailUrls?.[i];
+        urls.push(thumbnails && thumb ? thumb : url);
+      }
     }
     return urls;
   }
@@ -8452,23 +8583,25 @@ struct Index {
   }
 
   @Builder
-  AlbumGrid(urls: string[]) {
+  AlbumGrid(urls: string[], thumbs: string[]) {
     if (!urls.length) {
       Text(this.myPostsLoading ? '正在加载…' : '已加载的动态中没有图片').fontColor(this.tc('#888888')).padding(24)
     } else {
       Grid() {
-        ForEach(urls, (url: string, i: number) => {
+        Repeat<string>(urls).each((photo: RepeatItem<string>) => {
           GridItem() {
-            Image(url).width('100%').aspectRatio(1).objectFit(ImageFit.Cover).borderRadius(8)
-              .opacity(this.previewOpen && this.previewKey === this.imgKey('album', 'mine', i) ? 0 : 1)
+            Image(thumbs[photo.index] || photo.item).width('100%').aspectRatio(1).objectFit(ImageFit.Cover)
+              .backgroundColor(this.pc('#F1F2F4', '#252528')).borderRadius(8)
+              .opacity(this.previewOpen && this.previewKey === this.imgKey('album', 'mine', photo.index) ? 0 : 1)
               .onAreaChange((_old: Area, newArea: Area) => {
-                this.saveThumbRect(this.imgKey('album', 'mine', i), newArea);
+                this.saveThumbRect(this.imgKey('album', 'mine', photo.index), newArea);
               })
               .onClick((event: ClickEvent) => {
-                this.openFromThumb(url, this.imgKey('album', 'mine', i), event, urls, i, 'album_mine');
+                this.openFromThumb(photo.item, this.imgKey('album', 'mine', photo.index), event,
+                  urls, photo.index, 'album_mine', thumbs);
               })
           }
-        }, (url: string, i: number) => String(i) + url)
+        }).key((url: string, i: number) => String(i) + '_' + url).virtualScroll()
       }.columnsTemplate('1fr 1fr 1fr').columnsGap(4).rowsGap(4).layoutWeight(1).cachedCount(1)
     }
   }
@@ -8514,7 +8647,7 @@ struct Index {
       } else {
         if (this.libraryMode === '相册') {
           Text('来自我的动态，点开图片可左右切换').fontSize(13).fontColor(this.tc('#888888')).width('100%')
-          this.AlbumGrid(this.albumUrls())
+          this.AlbumGrid(this.albumUrls(), this.albumUrls(true))
         } else {
           Text('来自近期选过的圈子和我的动态').fontSize(13).fontColor(this.tc('#888888')).width('100%')
           if (!this.personalTopics().length) {
@@ -8543,7 +8676,7 @@ struct Index {
     Menu() {
       ForEach(['收藏', '相册', '常用圈子'], (title: string) => {
         MenuItem({ content: title }).onClick(() => {
-        this.bookmarkQuery = '';
+          this.bookmarkQuery = '';
           this.libraryMode = title;
           this.pushStack('library');
         })
@@ -8559,7 +8692,7 @@ struct Index {
 
   @Builder
   MeView() {
-    Refresh({ refreshing: $$this.meRefreshing }) {
+    Refresh({ refreshing: this.meRefreshing }) {
     List({ scroller: this.meScroller }) {
       ListItem() {
         Column() {
@@ -8952,7 +9085,7 @@ struct Index {
 
   // 横向切换：先把当前页滑出/相邻页滑入，结束后无跳变地提交新下标
   private settlePreviewSwipe(target: number, width: number): void {
-    const seq: number = this.previewSequence;
+    const seq: number = ++this.previewSequence;
     const endX: number = (this.previewIndex - target) * width;
     if (!this.animEnabled) {
       this.commitPreviewIndex(target);
@@ -9162,13 +9295,88 @@ struct Index {
       .width('100%').height('100%')
       .position({ x: this.heroX, y: this.heroY })
       .scale({ x: this.heroScale, y: this.heroScale })
+      // 滑动和单击互斥，防止横向翻图松手时也触发关闭。
       .gesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({ fingers: 1, distance: 4 })
+          .onActionStart(() => {
+            this.previewPanStartX = this.previewPanX;
+            this.previewPanStartY = this.previewPanY;
+            this.previewDragStartX = this.previewDragX;
+            this.previewDragStartY = this.previewDragY;
+            this.previewGestureMode = '';
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            if (this.previewClosing) { return; }
+            if (this.previewZoom > 1.01) {
+              this.previewGestureMode = 'pan';
+              this.applyPreviewPan(this.previewPanStartX + event.offsetX, this.previewPanStartY + event.offsetY);
+              return;
+            }
+            const dx: number = event.offsetX;
+            const dy: number = event.offsetY;
+            if (this.previewGestureMode === '') {
+              if (Math.abs(dx) < 4 && Math.abs(dy) < 4) { return; }
+              this.previewGestureMode = Math.abs(dx) >= Math.abs(dy) ? 'swipe' : 'dismiss';
+            }
+            if (this.previewGestureMode === 'swipe') {
+              let nx: number = this.previewDragStartX + dx;
+              const atStart: boolean = this.previewIndex <= 0 && nx > 0;
+              const atEnd: boolean = this.previewIndex >= this.previewUrls.length - 1 && nx < 0;
+              if (atStart || atEnd) { nx = nx * 0.28; }
+              this.previewDragX = nx;
+              this.previewDragY = 0;
+            } else if (this.previewGestureMode === 'dismiss') {
+              this.previewDragY = dy;
+              this.previewDragX = dx * 0.3;
+              const progress: number = Math.min(1, Math.abs(dy) / 420);
+              this.backdropAlpha = Math.max(0.25, 1 - progress * 0.65);
+            }
+          })
+          .onActionEnd((event: GestureEvent) => {
+            if (this.previewClosing) { return; }
+            if (this.previewZoom > 1.01) {
+              this.previewGestureMode = '';
+              this.settlePreviewZoom();
+              return;
+            }
+            if (this.previewGestureMode === 'swipe') {
+              const width: number = this.pageWidth > 0 ? this.pageWidth : 360;
+              const dx: number = this.previewDragX;
+              const vx: number = event.velocityX;
+              let target: number = this.previewIndex;
+              if (dx <= -width * 0.22 || vx < -520) {
+                target = Math.min(this.previewUrls.length - 1, this.previewIndex + 1);
+              } else if (dx >= width * 0.22 || vx > 520) {
+                target = Math.max(0, this.previewIndex - 1);
+              }
+              if (target === this.previewIndex) {
+                this.springPreviewDrag();
+              } else {
+                this.settlePreviewSwipe(target, width);
+              }
+            } else if (this.previewGestureMode === 'dismiss') {
+              if (this.previewDragY > 110 || event.velocityY > 900) {
+                this.closePreview();
+              } else {
+                this.springPreviewDrag();
+              }
+            } else {
+              this.springPreviewDrag();
+            }
+            this.previewGestureMode = '';
+          })
+          .onActionCancel(() => {
+            if (!this.previewClosing) {
+              this.previewGestureMode = '';
+              if (this.previewZoom <= 1.01) { this.springPreviewDrag(); }
+            }
+          }),
         LongPressGesture({ fingers: 1, duration: 550 })
           .onAction(() => {
             if (!this.previewClosing) { this.savePreviewImage(); }
           }),
-        TapGesture({ count: 2 }).onAction(() => { this.togglePreviewZoom(); }),
-        TapGesture({ count: 1 }).onAction(() => {
+        TapGesture({ count: 2, distanceThreshold: 8 }).onAction(() => { this.togglePreviewZoom(); }),
+        TapGesture({ count: 1, distanceThreshold: 8 }).onAction(() => {
           if (this.previewZoom <= 1.01 && this.previewDragY <= 2) { this.closePreview(); }
         })
       ))
@@ -9184,80 +9392,6 @@ struct Index {
         })
         .onActionEnd(() => { this.settlePreviewZoom(); })
         .onActionCancel(() => { this.settlePreviewZoom(); }))
-      .parallelGesture(PanGesture({ fingers: 1, distance: 4 })
-        .onActionStart(() => {
-          this.previewPanStartX = this.previewPanX;
-          this.previewPanStartY = this.previewPanY;
-          this.previewDragStartX = this.previewDragX;
-          this.previewDragStartY = this.previewDragY;
-          this.previewGestureMode = '';
-        })
-        .onActionUpdate((event: GestureEvent) => {
-          if (this.previewClosing) { return; }
-          if (this.previewZoom > 1.01) {
-            this.previewGestureMode = 'pan';
-            this.applyPreviewPan(this.previewPanStartX + event.offsetX, this.previewPanStartY + event.offsetY);
-            return;
-          }
-          const dx: number = event.offsetX;
-          const dy: number = event.offsetY;
-          if (this.previewGestureMode === '') {
-            if (Math.abs(dx) < 4 && Math.abs(dy) < 4) { return; }
-            this.previewGestureMode = Math.abs(dx) >= Math.abs(dy) ? 'swipe' : 'dismiss';
-          }
-          if (this.previewGestureMode === 'swipe') {
-            let nx: number = this.previewDragStartX + dx;
-            const atStart: boolean = this.previewIndex <= 0 && nx > 0;
-            const atEnd: boolean = this.previewIndex >= this.previewUrls.length - 1 && nx < 0;
-            if (atStart || atEnd) { nx = nx * 0.28; }
-            this.previewDragX = nx;
-            this.previewDragY = 0;
-          } else if (this.previewGestureMode === 'dismiss') {
-            this.previewDragY = dy;
-            this.previewDragX = dx * 0.3;
-            const progress: number = Math.min(1, Math.abs(dy) / 420);
-            this.backdropAlpha = Math.max(0.25, 1 - progress * 0.65);
-          }
-        })
-        .onActionEnd((event: GestureEvent) => {
-          if (this.previewClosing) { return; }
-          if (this.previewZoom > 1.01) {
-            this.previewGestureMode = '';
-            this.settlePreviewZoom();
-            return;
-          }
-          if (this.previewGestureMode === 'swipe') {
-            const width: number = this.pageWidth > 0 ? this.pageWidth : 360;
-            const dx: number = this.previewDragX;
-            const vx: number = event.velocityX;
-            let target: number = this.previewIndex;
-            if (dx <= -width * 0.22 || vx < -520) {
-              target = Math.min(this.previewUrls.length - 1, this.previewIndex + 1);
-            } else if (dx >= width * 0.22 || vx > 520) {
-              target = Math.max(0, this.previewIndex - 1);
-            }
-            if (target === this.previewIndex) {
-              this.springPreviewDrag();
-            } else {
-              this.settlePreviewSwipe(target, width);
-            }
-          } else if (this.previewGestureMode === 'dismiss') {
-            if (this.previewDragY > 110 || event.velocityY > 900) {
-              this.closePreview();
-            } else {
-              this.springPreviewDrag();
-            }
-          } else {
-            this.springPreviewDrag();
-          }
-          this.previewGestureMode = '';
-        })
-        .onActionCancel(() => {
-          if (!this.previewClosing) {
-            this.previewGestureMode = '';
-            if (this.previewZoom <= 1.01) { this.springPreviewDrag(); }
-          }
-        }))
 
       // 图片序号：如 2 / 9
       if (this.previewUrls.length > 1) {
@@ -9290,31 +9424,26 @@ struct Index {
 
       // 底部：全部图片的缩略图条，当前图片稍微放大；原操作提示已移除
       if (this.previewUrls.length > 0) {
-        Scroll(this.previewStripScroller) {
-          Row({ space: 8 }) {
-            ForEach(this.previewUrls, (url: string, index: number) => {
-              Stack({ alignContent: Alignment.Center }) {
-                Image(this.previewThumbAt(index))
-                  .width(44).height(44)
-                  .objectFit(ImageFit.Cover)
-                  .borderRadius(8)
-                  .opacity(index === this.previewIndex ? 1 : 0.72)
-                  .border({ width: index === this.previewIndex ? 2 : 0, color: '#FFFFFF' })
-                  .scale({ x: index === this.previewIndex ? 1.22 : 1, y: index === this.previewIndex ? 1.22 : 1 })
-                  .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
-              }
-              .width(44).height(48)
-              .onClick(() => {
-                this.previewJumpTo(index);
-              })
-            }, (url: string, index: number) => 'pv_thumb_' + index + '_' + url)
-          }
-          .padding({ left: this.previewStripPad(), right: this.previewStripPad() })
+        List({ scroller: this.previewStripScroller, space: 8 }) {
+          Repeat<string>(this.previewUrls).each((photo: RepeatItem<string>) => {
+            ListItem() {
+              Image(this.previewThumbAt(photo.index))
+                .width(44).height(44)
+                .objectFit(ImageFit.Cover)
+                .backgroundColor('#303030').borderRadius(8)
+                .opacity(photo.index === this.previewIndex ? 1 : 0.72)
+                .border({ width: photo.index === this.previewIndex ? 2 : 0, color: '#FFFFFF' })
+                .scale({ x: photo.index === this.previewIndex ? 1.16 : 1, y: photo.index === this.previewIndex ? 1.16 : 1 })
+                .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
+            }.width(44).height(56).onClick(() => { this.previewJumpTo(photo.index); })
+          }).key((url: string, i: number) => 'pv_thumb_' + i + '_' + url).virtualScroll()
         }
         .width('100%')
         .height(56)
         .position({ left: 0, bottom: 18 })
-        .scrollable(ScrollDirection.Horizontal)
+        .listDirection(Axis.Horizontal)
+        .contentStartOffset(this.previewStripPad()).contentEndOffset(this.previewStripPad())
+        .cachedCount(2)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .opacity(this.previewZoom > 1.01 ? 0 : this.backdropAlpha)

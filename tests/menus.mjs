@@ -1,0 +1,609 @@
+// node --test tests/*.mjs (Node 24). Exercise the production handlers with deterministic I/O.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+import {runInNewContext} from 'node:vm';
+
+const src = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets',import.meta.url),'utf8').replaceAll('\r','');
+function method(name) {
+  const start=src.search(new RegExp('^  (?:private )?(?:async )?'+name+'\\(','m'));
+  assert.ok(start>=0,name);
+  return src.slice(start,src.indexOf('\n  }',start)+4);
+}
+const names = [
+  'hasNextPage','loadTopic','loadUserList','loadDiscover','shuffleTopics','shufflePosts','extractDiscoverTopics',
+  'loadNotifications','filteredNotices','switchNoticeCategory','noticeEmptyText','refreshNotices','refreshDiscover',
+  'refreshMe','refreshProfile','refreshCurrentUser','toggleFollow','closeVisitors','loadVisitors','closeSearch',
+  'closeUserList','closeUser','closeDetail','closeTopic','closeTopLayer','handleScreenBack','onBackPress',
+  'dismissTopicPicker','openTopicPicker','searchComposeTopics','selectComposeTopic','clearComposeTopic',
+  'saveComposeDraft','clearComposeDraft','rememberRecentTopic','submitPost','pickComposeImages','removeComposeImage',
+  'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','isSaved','filteredBookmarks',
+  'initComposeState','albumUrls','personalTopics','applyTheme','applyAccent','applyGlass','resetSettings',
+  'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
+  'commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
+  'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
+];
+const code=stripTypeScriptTypes('class Page {\n'+names.map(method).join('\n')+'\n}\nPage');
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+function fixture() {
+  const api={}, timers=[], messages=[], values=new Map(), settings={}, animations=[];
+  const storage={
+    putSync:(k,v)=>values.set(k,v), deleteSync:k=>values.delete(k),
+    async get(k,d){return values.get(k)??d},async put(k,v){values.set(k,v)},async flush(){}
+  };
+  const Page=runInNewContext(code,{
+    bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({versionName:'9.1.7'})},
+    pasteboard:{createData:(_,v)=>v,getSystemPasteboard:()=>({setData:v=>api.copy(v)})},
+    JikeApi:{get:()=>api}, setTimeout:fn=>timers.push(fn), Curve:{FastOutSlowIn:1},
+    toPostUi:p=>p,copyUserUi:p=>({...p}),copyPost:p=>({...p}),emptyPostUi:()=>({}),
+    preferences:{getPreferences:async()=>storage},
+    photoAccessHelper:{PhotoViewMIMETypes:{IMAGE_TYPE:1},PhotoSelectOptions:class{},
+      PhotoViewPicker:class{select(opts){return api.pick(opts)}}}
+  });
+  const page=Object.assign(new Page(),{
+    screen:'main',activeTab:3,screenStack:['main'],resumes:[],sessionEpoch:1,animEnabled:false,
+    discoverCursors:new Set(),noticeCursors:new Set(),topicCursors:new Set(),userListCursors:new Set(),
+    discoverSeq:0,topicReqSeq:1,userReqSeq:1,userPostsSeq:0,userListSeq:1,visitorReqSeq:1,detailReqSeq:1,
+    searchSeq:1,composeTopicSearchSeq:1,profileSeq:0,profile:{},userProfile:{username:'u',followerCount:4},
+    discoverPosts:[],notices:[],topicPosts:[],userListUsers:[],userListUsername:'u',topicId:'t',
+    discoverSource:{setItems(){}},refreshUnread(){},accountKey:'one',composePrefs:storage,
+    preferencesReady:Promise.resolve(),draftWrites:Promise.resolve(true),recentTopics:[],recentSearches:[],bookmarks:[],
+    composeText:'',composeTopicId:'',composeTopicName:'',composeImages:[],composeTopicResults:[],
+    postLikeBusyIds:new Set(),commentLikeBusyIds:new Set(),previewSequence:1,storyCommentsSeq:0,storyCommentCursors:new Set(),
+    accentInk:()=>"",loadVisitorHistory(){},recordProfileVisitor(){},blurInput(){},resetBar(){},resetFeedHeader(){},
+    updateSystemBars(){},initGlass(){},toast:v=>messages.push(v),persistSetting:(k,v)=>settings[k]=v,
+    getUIContext:()=>({getHostContext:()=>({}),animateTo:(o,f)=>{f();animations.push(o.onFinish)},
+      getPromptAction:()=>({showDialog:async()=>({index:api.choice})})})
+  });
+  return {page,api,values,settings,messages,animations,finish:()=>timers.splice(0).forEach(fn=>fn())};
+}
+
+for (const [label,load,apiName,field,list,more,kind] of [
+  ['发现','loadDiscover','getRecommendFeed','posts','discoverPosts','discoverHasMore'],
+  ['圈子','loadTopic','getTopicFeed','posts','topicPosts','topicHasMore'],
+  ['通知','loadNotifications','getNotifications','items','notices','noticesHasMore'],
+  ['关注列表','loadUserList','getUserFollowingList','users','userListUsers','userListHasMore','following'],
+  ['粉丝列表','loadUserList','getUserFollowerList','users','userListUsers','userListHasMore','follower']
+]) {
+  test(label+'：首屏与跨页去重，循环游标终止，重新刷新可恢复',async()=>{
+    const {page,api}=fixture();
+    page.userListKind=kind;
+    let n=0;
+    api[apiName]=async(...args)=>{
+      const i=n++;
+      assert.deepEqual(args.at(-1),[null,{p:1},{p:2},null][i]);
+      const row={id:String(i),username:'u'+i};
+      return {[field]:[row,row,{id:'0',username:'u0'}],loadMoreKey:{p:i===1?2:1}};
+    };
+    await page[load](true);
+    assert.equal(page[list].length,1);
+    await page[load](false);
+    await page[load](false);
+    assert.equal(page[list].length,3);
+    assert.equal(page[more],false);
+    await page[load](false);
+    assert.equal(n,3);
+    await page[load](true);
+    assert.equal(page[more],true);
+  });
+  test(label+'：并发触底只请求一次，加载失败可用原游标重试',async()=>{
+    const {page,api}=fixture();
+    page.userListKind=kind;
+    const seen=[];
+    const wait=Promise.withResolvers();
+    api[apiName]=async(...args)=>{
+      seen.push(args.at(-1));
+      if(seen.length===2)return wait.promise;
+      return {[field]:[{id:String(seen.length)}],loadMoreKey:seen.length===1?'next':null};
+    };
+    await page[load](true);
+    const active=page[load](false);
+    await page[load](false);
+    wait.reject(Error('offline'));
+    await active;
+    assert.equal(page[list].length,1);
+    assert.equal(page[more],true);
+    await page[load](false);
+    assert.deepEqual(seen,[null,'next','next']);
+    assert.equal(page[list].length,2);
+    assert.equal(page[more],false);
+  });
+}
+test('通知：五个分类及空提示，重复点击不重置滚动位置',()=>{
+  const {page}=fixture();
+  page.notices=['comment','like','mention','follow','other'].map(kind=>({kind}));
+  let scrolls=0;
+  page.noticeScroller={scrollToIndex:()=>scrolls++};
+  for(const kind of ['all','comment','like','mention','follow']){
+    page.switchNoticeCategory(kind);
+    page.switchNoticeCategory(kind);
+    const result=page.filteredNotices();
+    assert.equal(result.length,kind==='all'?5:1);
+    if(kind!=='all')assert.equal(result[0].kind,kind);
+    assert.ok(page.noticeEmptyText());
+  }
+  assert.equal(scrolls,5);
+});
+for(const [refresh,load,flag] of [
+  ['refreshDiscover','loadDiscover','discoverRefreshing'],['refreshNotices','loadNotifications','noticesRefreshing'],
+  ['refreshMe','refreshProfile','meRefreshing']
+]){
+  test(refresh+'：手势去重，旧账号定时器不关闭新账号刷新',async()=>{
+    const {page,finish}=fixture();
+    let calls=0;
+    page[load]=async()=>calls++;
+    await Promise.all([page[refresh](),page[refresh]()]);
+    assert.equal(calls,1);
+    page.sessionEpoch++;
+    finish();
+    assert.equal(page[flag],true);
+    page[flag]=false;
+    await page[refresh]();
+    finish();
+    assert.equal(page[flag],false);
+  });
+}
+test('我：刷新资料后仅请求一次动态，等待动态完成再收起',async()=>{
+  const {page,api,finish}=fixture(),wait=Promise.withResolvers();
+  api.getProfile=async()=>({id:'one',username:'me'});
+  let calls=0;
+  page.loadMyPosts=()=>{calls++;return wait.promise};
+  const active=page.refreshMe();
+  await tick();finish();
+  assert.equal(page.meRefreshing,true);
+  wait.resolve();await active;finish();
+  assert.equal(page.meRefreshing,false);
+  assert.equal(calls,1);
+});
+test('他人主页：同名页面重进后旧资料不能回填或提前解锁',async()=>{
+  const {page,api,finish}=fixture(),wait=Promise.withResolvers();
+  page.screen='user';
+  api.getProfile=()=>wait.promise;
+  const active=page.refreshCurrentUser();
+  page.userReqSeq++;
+  wait.resolve({username:'u',screenName:'stale'});
+  await active;finish();
+  assert.equal(page.userProfile.screenName,undefined);
+  assert.equal(page.userRefreshing,true);
+});
+test('关注/取消：请求失败恢复粉丝数，双击互斥，取消不产生负数',async()=>{
+  const {page,api}=fixture();
+  let calls=0;
+  page.userProfile.following=false;
+  api.followUser=async()=>{calls++;throw Error('offline')};
+  await Promise.all([page.toggleFollow(),page.toggleFollow()]);
+  assert.equal(calls,1);
+  assert.equal(page.userProfile.followerCount,4);
+  assert.equal(page.userProfile.following,false);
+  Object.assign(page.userProfile,{following:true,followerCount:0});
+  api.unfollowUser=async()=>{};
+  await page.toggleFollow();
+  assert.equal(page.userProfile.followerCount,0);
+  assert.equal(page.userProfile.following,false);
+});
+test('逐层手势返回：收藏、圈子、详情、主页、粉丝、访客、搜索、设置',()=>{
+  for(const layers of [['library','topic','detail','user','userList'],['visitors','user'],['search','detail','topic']]){
+    const {page}=fixture();
+    page.screenStack=['main',...layers];
+    page.screen=layers.at(-1);
+    for(let i=layers.length-1;i>=0;i--){
+      assert.equal(page.onBackPress(),true);
+      assert.equal(page.screen,layers[i-1]??'main');
+    }
+    page.screen='settings';
+    assert.equal(page.onBackPress(),true);
+    assert.equal(page.screen,'main');
+    page.activeTab=0;
+    assert.equal(page.onBackPress(),false);
+  }
+});
+test('返回手势优先处理视频、看图、选圈、状态评论、状态编辑、状态和转发',()=>{
+  for(const [key,fn] of Object.entries({videoOpen:'closeVideo',previewOpen:'closePreview',composeTopicPickerOpen:'dismissTopicPicker',
+    storyComposeOpen:'cancelStoryCompose',storyOpen:'closeStory',repostOpen:'cancelRepost',storySheetMode:'closeStorySheet'})){
+    const {page}=fixture();
+    page.screen='settings';
+    page.storyOpen=key==='storySheetMode';
+    page.storySheetMode='';
+    page[key]=key==='storySheetMode'?'comments':true;
+    let calls=0;
+    page[fn]=()=>calls++;
+    assert.equal(page.onBackPress(),true);
+    assert.equal(calls,1,key);
+    assert.equal(page.screen,'settings');
+  }
+});
+test('访客：离开后迟到的资料不会覆盖当前账号',async()=>{
+  const {page,api}=fixture(),wait=Promise.withResolvers();
+  Object.assign(page,{screen:'visitors',screenStack:['main','visitors']});
+  api.getProfile=()=>wait.promise;
+  const active=page.loadVisitors(1);
+  await tick();
+  page.closeVisitors();
+  wait.resolve({id:'stale'});
+  await active;
+  assert.equal(page.profile.id,undefined);
+  assert.equal(page.visitorLoading,false);
+});
+test('选圈：连点、选择、清除、重新打开与旧结果隔离',async()=>{
+  const {page,api,values}=fixture(),wait=Promise.withResolvers();
+  page.openTopicPicker();
+  page.composeTopicKeyword='摄影';
+  let requests=0;
+  api.searchTopics=()=>{requests++;return wait.promise};
+  const first=page.searchComposeTopics();
+  await page.searchComposeTopics();
+  assert.equal(requests,1);
+  page.selectComposeTopic('a','相机');
+  await page.draftWrites;
+  assert.equal(values.get('draft_topic_name'),'相机');
+  page.openTopicPicker();
+  wait.resolve([{id:'old'}]);
+  await first;
+  assert.equal(page.composeTopicResults.length,0);
+  page.clearComposeTopic();
+  await page.draftWrites;
+  assert.equal(values.get('draft_topic_id'),'');
+  assert.equal(page.composeTopicPickerOpen,false);
+});
+test('草稿：多次编辑后清空不会被旧保存覆盖',async()=>{
+  const {page,values}=fixture();
+  page.composeText='草稿';
+  page.saveComposeDraft();
+  page.composeText='更新';
+  page.saveComposeDraft();
+  page.clearComposeDraft();
+  await page.draftWrites;
+  assert.equal(values.get('draft_text'),'');
+});
+for(const [choice,title] of ['继续编辑','保存草稿','放弃'].entries()){
+  test('取消发布：'+title,async()=>{
+    const {page,api,values}=fixture();
+    api.choice=choice;
+    Object.assign(page,{screen:'compose',composeText:'draft',composeImages:['a'],accentInk:()=>''});
+    page.cancelCompose();await tick();
+    assert.equal(page.screen,choice===0?'compose':'main');
+    assert.equal(page.composeImages.length,choice===0?1:0);
+    assert.equal(page.composeText,choice===2?'':'draft');
+    if(choice!==0)assert.equal(values.get('draft_text'),choice===2?'':'draft');
+  });
+}
+test('图片：选图去重、九张限制、移除中间一张，满额不再次拉起选择器',async()=>{
+  const {page,api}=fixture();
+  page.screen='compose';
+  page.composeImages=['0'];
+  let calls=0;
+  api.pick=async opts=>{calls++;assert.equal(opts.maxSelectNumber,8);return {photoUris:Array.from('0123456789')}};
+  await page.pickComposeImages();
+  await page.pickComposeImages();
+  assert.equal(calls,1);
+  assert.equal(page.composeImages.join(''),'012345678');
+  page.removeComposeImage(3);
+  assert.equal(page.composeImages.join(''),'01245678');
+});
+test('发动态：空白拦截，上传失败保留草稿，重试一次并记录圈子',async()=>{
+  const {page,api}=fixture(),called=[];
+  page.screen='compose';
+  api.createPost=async(...args)=>called.push(args);
+  page.loadFeed=()=>{};
+  await page.submitPost();
+  assert.equal(called.length,0);
+  Object.assign(page,{composeText:' hello ',composeTopicId:'a',composeTopicName:'风景',composeImages:['a','b']});
+  api.uploadImage=async()=>{throw Error('offline')};
+  await page.submitPost();
+  assert.equal(page.composeText,' hello ');
+  assert.equal(page.composeImages.length,2);
+  api.uploadImage=async uri=>'key-'+uri;
+  await Promise.all([page.submitPost(),page.submitPost()]);
+  assert.equal(JSON.stringify(called),JSON.stringify([['hello','a',['key-a','key-b']]]));
+  assert.equal(page.recentTopics[0].id,'a');
+  assert.equal(page.screen,'main');
+  assert.equal(page.composeImages.length,0);
+});
+test('切换账号：旧上传不能继续发布动态或状态',async()=>{
+  const {page,api}=fixture(),wait=Promise.withResolvers();
+  Object.assign(page,{composeImages:['a'],storyComposeUri:'a'});
+  api.uploadImage=api.uploadStoryImage=()=>wait.promise;
+  let calls=0;
+  api.createPost=api.createStory=async()=>calls++;
+  const active=[page.submitPost(),page.submitStory()];
+  page.sessionEpoch++;
+  wait.resolve('key');
+  await Promise.all(active);
+  assert.equal(calls,0);
+});
+test('状态：发布失败保留图文，重试成功关闭并刷新',async()=>{
+  const {page,api}=fixture();
+  Object.assign(page,{storyComposeOpen:true,storyComposeUri:'img',storyComposeText:'caption'});
+  api.uploadStoryImage=async()=> 'key';
+  api.createStory=async()=>{throw Error('failed')};
+  await page.submitStory();
+  assert.equal(page.storyComposeUri,'img');
+  assert.equal(page.storyPublishing,false);
+  let sent,refresh=0;
+  api.createStory=async(...args)=>{sent=args};
+  page.loadStories=()=>refresh++;
+  await page.submitStory();
+  assert.deepEqual(sent,['key','caption']);
+  assert.equal(page.storyComposeOpen,false);
+  assert.equal(refresh,1);
+});
+test('转发：无正文转发仍按类型提交，失败保留文本，重试成功仅发一次',async()=>{
+  const {page,api}=fixture();
+  page.openRepost({id:'p',type:'REPOST',targetAuthorName:'',targetContent:''});
+  page.repostText=' hello ';
+  page.findPostById=()=>null;
+  api.repostPost=async()=>{throw Error('failed')};
+  await page.submitRepost();
+  assert.equal(page.repostText,' hello ');
+  const sent=[];
+  api.repostPost=async(...args)=>sent.push(args);
+  await Promise.all([page.submitRepost(),page.submitRepost()]);
+  assert.deepEqual(sent,[['p','hello','REPOST']]);
+  assert.equal(page.repostOpen,false);
+});
+test('收藏：重启后可搜索正文、原文和链接标题，兼容四字段旧记录和损坏记录',async()=>{
+  const {page,values}=fixture();
+  await page.toggleBookmark({id:'a',type:'REPOST',authorName:'Amy',content:'abc',targetContent:'原文',linkTitle:'风景'});
+  values.get('bookmarks_v1').push('broken',JSON.stringify(['b','ORIGINAL_POST','旧用户','旧收藏']));
+  page.bookmarks=[];
+  await page.initComposeState('one',1);
+  for(const query of ['amy','ABC','原文','风景','旧收藏']){
+    page.bookmarkQuery=query;
+    assert.equal(page.filteredBookmarks().length,1,query);
+  }
+  assert.equal(page.bookmarks.length,2);
+});
+test('收藏：容量上限、保存失败与换账号时不污染当前列表',async()=>{
+  const {page,messages}=fixture();
+  page.bookmarks=Array.from({length:100},(_,i)=>({id:String(i)}));
+  const item={id:'new',type:'ORIGINAL_POST',authorName:'A',content:'text'};
+  await page.toggleBookmark(item);
+  assert.match(messages[0],/100/);
+  page.bookmarks=[];
+  page.composePrefs.flush=async()=>{throw Error('full')};
+  await page.toggleBookmark(item);
+  assert.equal(page.bookmarks.length,0);
+  assert.equal(page.bookmarkWriting,false);
+  page.composePrefs.flush=async()=>{page.composePrefs=null};
+  await page.toggleBookmark(item);
+  assert.equal(page.bookmarks.length,0);
+});
+test('相册与常用圈子：多图顺序、空图过滤、最近使用优先且限八条',()=>{
+  const {page}=fixture();
+  for(let i=0;i<10;i++)page.rememberRecentTopic(String(i),'t'+i);
+  page.rememberRecentTopic('4','常用');
+  assert.equal(page.recentTopics.length,8);
+  page.myPosts=[{imageUrls:['a','','b'],thumbnailUrls:['tiny','ignored',''],topicId:'4',topicName:'重复'},{imageUrls:['c'],topicId:'x',topicName:'新'}];
+  assert.equal(page.albumUrls().join(''),'abc');
+  assert.equal(page.albumUrls(true).join(','),'tiny,b,c');
+  const topics=page.personalTopics();
+  assert.equal(topics.length,9);
+  assert.equal(topics[0].content,'常用');
+  assert.equal(topics.at(-1).id,'x');
+});
+test('看图：相邻预载、首尾边界、缩略图回退与快速跳转避免旧动画覆盖',()=>{
+  const {page,animations}=fixture();
+  page.openPreview=()=>{page.previewOpen=true};
+  page.scrollPreviewStrip=()=>{};
+  page.pageWidth=300;
+  page.openFromThumb('a','p_compose_draft_0',{},Array.from('abcdefghi'),0,'compose_draft',['tiny']);
+  assert.equal(page.previewWindow().join(','),'0,1');
+  assert.equal(page.previewThumbAt(0),'tiny');
+  assert.equal(page.previewThumbAt(1),'b');
+  assert.equal(page.previewStripOffset(0),0);
+  assert.ok(page.previewStripOffset(8)>0);
+  page.animEnabled=true;
+  page.settlePreviewSwipe(1,300);
+  page.settlePreviewSwipe(2,300);
+  animations[1]();animations[0]();
+  assert.equal(page.previewIndex,2);
+  assert.equal(page.previewWindow().join(','),'1,2,3');
+  page.previewJumpTo(8);page.previewJumpTo(9);
+  assert.equal(page.previewKey,'p_compose_draft_8');
+  assert.equal(page.previewWindow().join(','),'7,8');
+});
+test('状态评论：重复页去重、加载失败保留旧评论、按原游标重试',async()=>{
+  const {page,api}=fixture();
+  Object.assign(page,{storyOpen:true,storySheetMode:'comments',activeStory:()=>({id:'s'})});
+  const cursors=[];
+  api.getStoryComments=async(id,key)=>{
+    cursors.push(key);
+    if(cursors.length===2)throw Error('failed');
+    return {comments:[{id:'a'},{id:cursors.length===1?'a':'b'}],loadMoreKey:'same'};
+  };
+  await page.loadActiveStoryComments();
+  assert.equal(page.storyComments.length,1);
+  await page.loadActiveStoryComments(true);
+  assert.equal(page.storyCommentsError,'failed');
+  assert.equal(page.storyComments.length,1);
+  await page.loadActiveStoryComments(true);
+  assert.equal(page.storyComments.length,2);
+  assert.equal(page.storyCommentsHasMore,false);
+  assert.deepEqual(cursors,[null,'same','same']);
+});
+test('状态评论：同一条状态关闭再打开，旧响应不能结束新请求',async()=>{
+  const {page,api}=fixture(),a=Promise.withResolvers(),b=Promise.withResolvers();
+  Object.assign(page,{storyOpen:true,storySheetMode:'comments',activeStory:()=>({id:'s'}),restartStoryTimer(){}});
+  api.getStoryComments=()=>a.promise;
+  const first=page.loadActiveStoryComments();
+  page.closeStorySheet();
+  page.storySheetMode='comments';
+  api.getStoryComments=()=>b.promise;
+  const second=page.loadActiveStoryComments();
+  a.resolve({comments:[{id:'old'}],loadMoreKey:null});
+  await first;
+  assert.equal(page.storyCommentsLoading,true);
+  b.resolve({comments:[{id:'new'}],loadMoreKey:null});
+  await second;
+  assert.equal(page.storyComments[0].id,'new');
+  assert.equal(page.storyCommentsLoading,false);
+});
+test('状态点赞：去重、取消和失败不改计数',async()=>{
+  const {page,api}=fixture();
+  let story={id:'s',likeCount:0,liked:false},calls=0;
+  page.activeStory=()=>story;
+  page.applyStoryUpdate=v=>story=v;
+  api.likeStory=async()=>calls++;
+  await Promise.all([page.toggleStoryLike(),page.toggleStoryLike()]);
+  assert.equal(calls,1);assert.equal(story.likeCount,1);
+  await page.toggleStoryLike();
+  assert.equal(story.likeCount,0);
+  api.likeStory=async()=>{throw Error('offline')};
+  await page.toggleStoryLike();
+  assert.equal(story.liked,false);assert.equal(page.storyLikeBusy,false);
+});
+test('动态点赞：失败仅回滚赞数，保留同期评论变更',async()=>{
+  const {page,api}=fixture(),wait=Promise.withResolvers();
+  let post={id:'p',liked:false,likeCount:3,commentCount:5};
+  page.findPostById=()=>post;
+  page.syncFeedPost=v=>post=v;
+  api.likePost=()=>wait.promise;
+  const active=page.toggleLikeItem(post);
+  assert.equal(post.likeCount,4);
+  post.commentCount++;
+  wait.reject(Error('offline'));await active;
+  assert.deepEqual([post.liked,post.likeCount,post.commentCount],[false,3,6]);
+  assert.equal(page.postLikeBusyIds.size,0);
+});
+test('评论：回复目标、标题回退、发送期间禁止切换、点赞失败回滚',async()=>{
+  const {page,api}=fixture();
+  page.detail={type:'REPOST'};
+  page.detailComments=[{id:'a',liked:false,likeCount:2}];
+  page.replyTo(page.detailComments[0]);
+  assert.equal(page.replyTargetName,'即友');
+  page.commentSending=true;
+  page.replyTo({id:'b'});
+  assert.equal(page.replyTargetId,'a');
+  api.likeComment=async()=>{throw Error('failed')};
+  await page.toggleCommentLike('a');
+  assert.equal(page.detailComments[0].likeCount,2);
+  api.likeComment=async()=>{};
+  await page.toggleCommentLike('a');
+  assert.equal(page.detailComments[0].likeCount,3);
+});
+test('更多菜单：复制正文、链接、空文本和剪贴板异常',async()=>{
+  const {page,api,messages}=fixture(),copied=[];
+  api.copy=async v=>copied.push(v);
+  await page.copyText('正文');await page.copyText('https://example.com');await page.copyText('');
+  assert.deepEqual(copied,['正文','https://example.com']);
+  api.copy=async()=>{throw Error('denied')};
+  await page.copyText('abc');
+  assert.equal(messages.at(-1),'复制失败');
+});
+test('分享链接：四类内容直达，未知站内路径不外跳',()=>{
+  const {page,messages}=fixture(),routes=[];
+  for(const name of ['openDetailById','openTopic','openUser','viewRepost','openWeb'])page[name]=id=>routes.push([name,id]);
+  for(const k of ['originalPost','topic','user','repost','other'])page.openSharedLink('https://web.okjike.com/'+k+'/abc?ref=share');
+  assert.deepEqual(routes,[['openDetailById','abc'],['openTopic','abc'],['openUser','abc'],['viewRepost','abc']]);
+  assert.equal(messages.at(-1),'暂不支持此链接');
+});
+test('设置：深浅色、两套配色、三档玻璃、阅读开关和恢复默认',()=>{
+  const {page,settings}=fixture();
+  for(const v of ['system','dark','light']){page.applyTheme(v);assert.equal(settings.theme,v)}
+  for(const v of ['forest','yellow']){page.applyAccent(v);assert.equal(settings.accent,v)}
+  for(const v of [0,1,2]){page.applyGlass(v);assert.equal(settings.glass,v)}
+  page.setShowStories(false);page.setAutoHideBar(true);
+  assert.equal(settings.showStories,false);assert.equal(settings.autoHideBar,true);
+  page.resetSettings();
+  assert.deepEqual(settings,{theme:'system',accent:'forest',glass:1,autoHideBar:false,showStories:true,anim:true});
+});
+test('设置：关于使用安装包版本，退出登录仅在确认后触发',async()=>{
+  const {page,api}=fixture();
+  assert.equal(page.appVersion(),'枝间  v9.1.7');
+  let count=0;page.doLogout=()=>count++;
+  api.choice=0;page.confirmLogout();await tick();assert.equal(count,0);
+  api.choice=1;page.confirmLogout();await tick();assert.equal(count,1);
+});
+test('发布：系统选图期间已退出编辑，迟到的图片不进入草稿',async()=>{
+  const {page,api}=fixture(),wait=Promise.withResolvers();
+  page.screen='compose';
+  api.pick=()=>wait.promise;
+  const pending=page.pickComposeImages();
+  page.screen='main';
+  wait.resolve({photoUris:['photo']});
+  await pending;
+  assert.equal(page.composeImages.length,0);
+});
+test('搜索：退出后旧请求不能写入历史，重新打开重置四类结果',async()=>{
+  const {page,api}=fixture(),wait=Promise.withResolvers();
+  Object.assign(page,{screen:'search',screenStack:['main','search'],keyword:'old',searchCategory:3});
+  api.search=()=>wait.promise;
+  const pending=page.doSearch();
+  page.closeSearch();
+  wait.resolve({posts:[{}],users:[{}],topics:[{}]});
+  await pending;
+  assert.equal(page.recentSearches.length,0);
+  page.pushStack=layer=>{page.screen=layer};
+  page.openSearch();
+  assert.equal(page.searchCategory,0);
+  assert.equal(page.searchingTopics,false);
+  assert.equal(page.searchPosts.length+page.searchUsers.length+page.searchTopics.length,0);
+});
+test('搜索：补查圈子失败不影响动态和用户，再次查询可恢复',async()=>{
+  const {page,api}=fixture();
+  page.keyword='test';
+  api.search=async()=>({posts:[{id:'p'}],users:[{id:'u'}],topics:[]});
+  api.searchTopics=async()=>{throw Error('failed')};
+  await page.doSearch();await tick();
+  assert.equal(page.topicLookupFailed,true);
+  assert.equal(page.searchPosts[0].id,'p');
+  assert.equal(page.searchUsers[0].id,'u');
+  api.searchTopics=async()=>[{id:'t'}];
+  await page.doSearch();await tick();
+  assert.equal(page.topicLookupFailed,false);
+  assert.equal(page.searchTopics[0].id,'t');
+  assert.equal(page.recentSearches.length,1);
+});
+test('草稿写入失败：保存后仍留在编辑页，图片和文字不丢失',async()=>{
+  const {page,api,messages}=fixture();
+  Object.assign(page,{screen:'compose',composeText:'draft',composeImages:['local']});
+  api.choice=1;
+  page.composePrefs.flush=async()=>{throw Error('full')};
+  page.cancelCompose();await tick();
+  assert.equal(page.screen,'compose');
+  assert.equal(page.composeText,'draft');
+  assert.equal(page.composeImages.length,1);
+  assert.match(messages.at(-1),/保存失败/);
+});
+test('下拉刷新他人主页：资料失败保留列表，重试等待新动态',async()=>{
+  const {page,api,finish,messages}=fixture(),wait=Promise.withResolvers();
+  Object.assign(page,{screen:'user',userPosts:[{id:'old'}]});
+  api.getProfile=async()=>{throw Error('offline')};
+  await page.refreshCurrentUser();finish();
+  assert.match(messages.at(-1),/刷新失败/);
+  assert.equal(page.userPosts[0].id,'old');
+  api.getProfile=async()=>({username:''});
+  page.loadUserPosts=(name,reset)=>{assert.equal(name,'u');assert.equal(reset,true);return wait.promise};
+  const pending=page.refreshCurrentUser();
+  await tick();finish();assert.equal(page.userRefreshing,true);
+  wait.resolve();await pending;finish();assert.equal(page.userRefreshing,false);
+});
+
+test('看图：横滑翻页、边界回弹、短距离下拉和下滑退出',()=>{
+  const {page}=fixture();
+  const viewer=method('ImageViewer');
+  const start=viewer.indexOf('PanGesture(');
+  const end=viewer.indexOf('LongPressGesture(',start);
+  assert.ok(start>0 && end>start);
+  const handlers={};
+  const pan={};
+  for (const name of ['onActionStart','onActionUpdate','onActionEnd','onActionCancel']) {
+    pan[name]=fn=>{handlers[name]=fn;return pan};
+  }
+  const gesture=viewer.slice(start,end).trim().replace(/,$/,'');
+  const bind=runInNewContext(stripTypeScriptTypes('(function(){return '+gesture+'})'),{PanGesture:()=>pan});
+  bind.call(page);
+  const results=[];
+  Object.assign(page,{previewZoom:1,previewIndex:0,previewUrls:['a','b'],pageWidth:360,
+    settlePreviewSwipe:index=>{results.push(index);page.previewIndex=index},
+    springPreviewDrag:()=>results.push('spring'),closePreview:()=>results.push('close')});
+  function drag(offsetX,offsetY){
+    page.previewDragX=0;page.previewDragY=0;
+    handlers.onActionStart();
+    handlers.onActionUpdate({offsetX,offsetY});
+    handlers.onActionEnd({velocityX:0,velocityY:0});
+  }
+  drag(-150,2);drag(-150,0);drag(170,0);drag(2,45);drag(0,145);
+  assert.deepEqual(results,[1,'spring',0,'spring','close']);
+});

@@ -6,25 +6,41 @@
 
 枝间是用 ArkTS 和 ArkUI 编写的 HarmonyOS NEXT 第三方客户端。你可以浏览关注动态与圈子，查看好友状态，搜索感兴趣的内容，发布图文和参与讨论。
 
-[版本记录](CHANGELOG.md) · [下载最新 HAP](https://github.com/jiaxuanrushi/zhijian-harmony/releases/latest)
+[版本记录](CHANGELOG.md) · [已发布版本](https://github.com/jiaxuanrushi/zhijian-harmony/releases/latest)
 
 | 项目 | 当前版本 |
 | --- | --- |
 | 应用名称 | 枝间 |
 | 包名 | `com.jiaxuanrushi.zhijian` |
-| 版本 | `1.4.4` · `1004004` |
+| 版本 | `1.4.5` · `1004005` |
 | 平台 | HarmonyOS NEXT · API 26 |
-| 调试包 | `Zhijian-v1.4.4-api26-unsigned.hap` |
+| 调试包 | `entry-default-unsigned.hap` |
 
-> **升级说明**　v1.3.x 至 v1.4.2 可直接覆盖安装，包名保持不变。更早的不同包名应用无法自动迁移登录状态和草稿，卸载前请先保留所需内容。
+> **升级说明**　v1.3.x 至 v1.4.4 可直接覆盖安装，包名保持不变。更早的不同包名应用无法自动迁移登录状态和草稿，卸载前请先保留所需内容。
 >
-> **安装说明**　Release 提供经过 API 26 模拟器验证的未签名调试包。真机需要先签名。后续升级请沿用上述包名与相同签名身份。
+> **安装说明**　本地构建的未签名调试包用于 API 26 模拟器，Release 可能落后于主分支。真机需要先签名。后续升级请沿用上述包名与相同签名身份。
 
 > ⚠️ 本项目是个人学习研究项目，与即刻官方（上海若友网络科技有限公司）无任何关系。
 > 接口来自网页版的公开逆向成果（`api.ruguoapp.com`），随时可能随官方改动失效；
 > 公开分发或上架应用商店前，请自行确认第三方平台授权、商标、备案与内容合规要求；由此产生的账号、法律风险由使用者自行承担。
 
 ---
+
+## 更新日志 · v1.4.5
+
+- 相册和看图底栏按需加载，优先展示缩略图，点开后查看对应原图。
+- 点击发布页的待发图片可以看大图和切换图片。关闭圈子选择器后不会再显示上次搜索的结果。
+- 状态评论增加分页和重试。发现、通知、圈子、关注与粉丝列表支持点按加载更多，防止循环加载同一页。
+- 收藏同时保留正文、转发原文及链接标题的摘要。旧记录仍可读取，原先未保存的字段无法恢复。
+- 主页下拉刷新等待本次动态请求结束。「我 → 设置 → 关于」显示当前安装包的版本。
+
+### 验证与运行
+
+在项目根目录用 Node.js 24 运行 `node --test tests/*.mjs`。离线测试执行 ArkTS 事件处理方法，网络、剪贴板和设备选择器使用替身。
+
+Windows 连接本地模拟器后执行 `.\run-emulator.ps1` 构建并覆盖安装。已有本次构建产物可执行 `.\run-emulator.ps1 -InstallOnly`。可加 `-StartEmulator -DeviceName 'Mate 90 Pro'` 启动已创建的设备。若同时运行多台模拟器，使用 `-Target 127.0.0.1:5555` 指定 HDC 中对应的本地地址。脚本会核对包名和版本，默认 DevEco Studio 目录为 `D:\DevEco Studio`，可通过 `-DevEco` 指定其他目录。
+
+[1.4.4 及更早版本](CHANGELOG.md)
 
 ## 更新日志 · v1.4.3
 
@@ -63,7 +79,7 @@
 - 扫码登录使用原生二维码。修复切换登录方式后旧码回显、短信倒计时重置和状态评论面板打开时自动翻页的问题。
 - 缩短页面、底栏、图片和详情过渡时间，动画开关同时控制看图回弹和加载插画。
 
-[完整版本记录](CHANGELOG.md) · 在项目根目录用 Node.js 24 执行 `node --test tests/regression.mjs` 可运行离线回归测试。
+[完整版本记录](CHANGELOG.md) · 在项目根目录用 Node.js 24 执行 `node --test tests/*.mjs` 可运行离线回归测试。
 
 ## 更新日志 · v1.1.1
 
@@ -221,7 +237,7 @@ zhijian-harmony/
 
 ## 五、编译、签名与预览
 
-> v1.4.3 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
+> v1.4.5 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
 
 ### 1. 编译
 
@@ -239,7 +255,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 
 ### 2. 签名（安装到真机前必须做）
 
-未签名的 HAP 在 HarmonyOS 5+ 上会被拒绝安装。最省事的是 DevEco Studio 的自动签名：
+真机安装前请为 HAP 签名。最省事的是 DevEco Studio 的自动签名：
 
 1. 手机打开开发者选项和 USB 调试，用数据线连电脑，手机上点「允许 USB 调试」；电脑上 `hdc list targets` 能看到设备（或使用 DevEco 的模拟器）。
 2. DevEco Studio 中打开 `File → Project Structure → Signing Configs`（中文界面：文件 → 项目结构 → 签名配置）。
