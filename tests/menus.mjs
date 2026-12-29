@@ -19,7 +19,7 @@ const names = [
   'dismissTopicPicker','openTopicPicker','searchComposeTopics','selectComposeTopic','clearComposeTopic',
   'saveComposeDraft','clearComposeDraft','rememberRecentTopic','submitPost','pickComposeImages','removeComposeImage',
   'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','isSaved','filteredBookmarks',
-  'initComposeState','albumUrls','personalTopics','applyTheme','applyAccent','applyGlass','resetSettings',
+  'initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','applyGlass','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
   'commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
   'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
@@ -33,6 +33,8 @@ function fixture() {
     async get(k,d){return values.get(k)??d},async put(k,v){values.set(k,v)},async flush(){}
   };
   const Page=runInNewContext(code,{
+    ScrollAlign:{START:0},Color:{White:'#FFFFFF'},BlurStyle:{NONE:0,COMPONENT_THIN:1,COMPONENT_REGULAR:2,COMPONENT_ULTRA_THICK:3},
+    uiMaterial:{ImmersiveStyle:{ULTRA_THIN:0,REGULAR:2,ULTRA_THICK:4},ImmersiveMaterial:class{constructor(options){Object.assign(this,options)}}},
     bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({versionName:'9.1.7'})},
     pasteboard:{createData:(_,v)=>v,getSystemPasteboard:()=>({setData:v=>api.copy(v)})},
     JikeApi:{get:()=>api}, setTimeout:fn=>timers.push(fn), Curve:{FastOutSlowIn:1},
@@ -182,8 +184,8 @@ test('关注/取消：请求失败恢复粉丝数，双击互斥，取消不产�
   assert.equal(page.userProfile.followerCount,0);
   assert.equal(page.userProfile.following,false);
 });
-test('逐层手势返回：收藏、圈子、详情、主页、粉丝、访客、搜索、设置',()=>{
-  for(const layers of [['library','topic','detail','user','userList'],['visitors','user'],['search','detail','topic']]){
+test('逐层手势返回：圈子、详情、主页、粉丝、访客、搜索、设置',()=>{
+  for(const layers of [['topic','detail','user','userList'],['visitors','user'],['search','detail','topic']]){
     const {page}=fixture();
     page.screenStack=['main',...layers];
     page.screen=layers.at(-1);
@@ -482,7 +484,7 @@ test('评论：回复目标、标题回退、发送期间禁止切换、点赞�
   await page.toggleCommentLike('a');
   assert.equal(page.detailComments[0].likeCount,3);
 });
-test('更多菜单：复制正文、链接、空文本和剪贴板异常',async()=>{
+test('长按菜单：复制正文、链接、空文本和剪贴板异常',async()=>{
   const {page,api,messages}=fixture(),copied=[];
   api.copy=async v=>copied.push(v);
   await page.copyText('正文');await page.copyText('https://example.com');await page.copyText('');
@@ -502,11 +504,11 @@ test('设置：深浅色、两套配色、三档玻璃、阅读开关和恢复�
   const {page,settings}=fixture();
   for(const v of ['system','dark','light']){page.applyTheme(v);assert.equal(settings.theme,v)}
   for(const v of ['forest','yellow']){page.applyAccent(v);assert.equal(settings.accent,v)}
-  for(const v of [0,1,2]){page.applyGlass(v);assert.equal(settings.glass,v)}
+  for(const v of [0,1,2]){page.applyGlass(v);assert.equal(settings.glass_intensity_v2,v)}
   page.setShowStories(false);page.setAutoHideBar(true);
   assert.equal(settings.showStories,false);assert.equal(settings.autoHideBar,true);
   page.resetSettings();
-  assert.deepEqual(settings,{theme:'system',accent:'forest',glass:1,autoHideBar:false,showStories:true,anim:true});
+  assert.deepEqual(settings,{theme:'system',accent:'forest',glass_intensity_v2:2,autoHideBar:false,showStories:true,anim:true});
 });
 test('设置：关于使用安装包版本，退出登录仅在确认后触发',async()=>{
   const {page,api}=fixture();
@@ -606,4 +608,67 @@ test('看图：横滑翻页、边界回弹、短距离下拉和下滑退出',()=
   }
   drag(-150,2);drag(-150,0);drag(170,0);drag(2,45);drag(0,145);
   assert.deepEqual(results,[1,'spring',0,'spring','close']);
+});
+
+test('发现：按发帖次数推荐，排除同一动态的重复记录，同频按成功发布记录排序',()=>{
+  const {page}=fixture();
+  page.recentTopics=[{id:'b',content:'手帐'},{id:'a',content:'远足'}];
+  page.myPosts=[['1','a'],['2','b'],['3','c'],['4','c'],['1','a']].map(([id,topicId])=>({id,topicId,topicName:topicId}));
+  page.discoverTopics=[{id:'a',content:'重复'},{id:'d',content:'广场'}];
+  assert.equal(page.recommendedTopics().map(t=>t.id).join(''),'cbad');
+  assert.equal(page.recentTopics[0].id,'b');
+  assert.equal(page.discoverTopics.length,2);
+});
+test('发现：无发帖时使用推荐，首次发帖后立刻靠前，切换账号不保留旧话题',()=>{
+  const {page}=fixture();
+  page.myPosts=[];
+  page.discoverTopics=Array.from({length:17},(_,i)=>({id:String(i),content:'话题'+i}));
+  assert.equal(page.recommendedTopics().length,12);
+  page.rememberRecentTopic('own','我发布的');
+  assert.equal(page.recommendedTopics()[0].id,'own');
+  page.recentTopics=[];
+  assert.equal(page.recommendedTopics()[0].id,'0');
+});
+test('个人主页：三列相册末行保留空位，预览序号与原图对应',()=>{
+  const {page}=fixture();
+  page.myPosts=[{imageUrls:['a','b','','c','d'],thumbnailUrls:['x','y','z','w']}];
+  const rows=page.albumRows();
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].thumbs.join(''),'xyw');
+  assert.equal(rows[1].first,3);
+  assert.equal(rows[1].images[0],'d');
+  assert.equal(rows[1].thumbs[0],'d');
+});
+test('个人主页：切换三栏收起键盘、重置查询、不跳转，重复点击不重置',()=>{
+  const {page}=fixture();
+  let top=0,more=0;
+  Object.assign(page,{meSection:0,bookmarkQuery:'abc',meScroller:{scrollToIndex(i){assert.equal(i,0);top++}},schedulePaging:()=>more++});
+  for(const n of [0,-1,2,2,3,1,0])page.selectMeSection(n);
+  assert.equal(top,3);assert.equal(more,2);
+  assert.equal(page.screen,'main');assert.equal(page.bookmarkQuery,'');assert.equal(page.meSection,0);
+});
+test('收藏：点按写入，详情可读，取消后主页搜索结果同步清空',async()=>{
+  const {page}=fixture();
+  const post={id:'x',type:'ORIGINAL_POST',authorName:'小河',content:'武汉'};
+  await page.toggleBookmark(post);
+  assert.equal(page.isSaved('x'),true);page.bookmarkQuery='武汉';assert.equal(page.filteredBookmarks().length,1);
+  await page.toggleBookmark({...post});
+  assert.equal(page.isSaved('x'),false);assert.equal(page.filteredBookmarks().length,0);
+});
+test('玻璃：最高档开启超厚、光感和阴影，设备不支持时改用超厚组件模糊',()=>{
+  const {page}=fixture();
+  for(const dark of [true,false]){
+    Object.assign(page,{darkNow:()=>dark,glassLevel:2,hasGlass:true});
+    const m=page.navigationMaterial(2);
+    assert.equal(m.style,4);assert.ok(m.lightEffect.color);assert.ok(m.interactive && m.applyShadow);
+    assert.equal(page.surfaceBlur(),0);page.hasGlass=false;assert.equal(page.surfaceBlur(),3);
+  }
+});
+test('页面结构：四宫格入口已移除，选圈遮罩在根窗口层，内容避开系统手势区',()=>{
+  assert.doesNotMatch(src,/sys\.symbol\.more|this\.PostActions\(|this\.PersonalMenu\(|this\.LibraryView\(/);
+  assert.match(src,/sys\.symbol\.bookmark_fill/);
+  const root=method('build');
+  assert.match(root,/composeTopicPickerOpen/);assert.match(root,/bottom: 16 \+ this\.gestureInset/);
+  assert.doesNotMatch(method('ComposeView'),/composeTopicPickerOpen/);
+  assert.match(method('MeSections'),/TabContent.*我的动态[\s\S]*TabContent.*相册[\s\S]*TabContent.*收藏/);
 });

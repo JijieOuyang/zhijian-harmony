@@ -1,3 +1,4 @@
+import { uiMaterial } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { addressHost, isWebAddress, PROJECT_ADDRESS } from '../util/WebLinks';
@@ -6,6 +7,9 @@ import { addressHost, isWebAddress, PROJECT_ADDRESS } from '../util/WebLinks';
 export struct WebPreview {
   initial: string = '';
   dark: boolean = false;
+  surfaceColor: string = '#FFFFFF';
+  material: uiMaterial.ImmersiveMaterial | undefined = undefined;
+  toolbarBlur: BlurStyle = BlurStyle.COMPONENT_ULTRA_THICK;
   onBack: () => void = () => {};
   onClose: () => void = () => {};
   onCopy: (address: string) => void = () => {};
@@ -72,10 +76,12 @@ export struct WebPreview {
         }.layoutWeight(1).padding({ left: 4, right: 4 })
         this.Tool($r('sys.symbol.arrow_2_circlepath'), '刷新网页', () => { this.reload(); })
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.more')).fontSize(20).fontColor([this.dark ? '#F2F3F4' : '#202124'])
+          SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(20).fontColor([this.dark ? '#F2F3F4' : '#202124'])
         }.width(40).height(40).backgroundColor(Color.Transparent).accessibilityText('网页操作')
           .bindMenu(this.Actions())
       }.width('100%').height(52).padding({ left: 6, right: 6 })
+        .backgroundColor(this.material ? Color.Transparent : this.surfaceColor)
+        .backgroundBlurStyle(this.toolbarBlur).systemMaterial(this.material)
       Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
         .width('100%').height(2).color('#287AF4').backgroundColor(Color.Transparent)
         .visibility(!this.failed && this.progress < 100 ? Visibility.Visible : Visibility.Hidden)
@@ -130,9 +136,9 @@ export struct WebPreview {
             Button('复制链接').backgroundColor(Color.Transparent).fontColor(this.dark ? '#82B7FF' : '#1261CA')
               .onClick(() => { this.onCopy(this.current); })
           }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-            .backgroundColor(this.dark ? '#151618' : '#FFFFFF')
+            .backgroundColor(this.surfaceColor)
         }
       }.layoutWeight(1).width('100%')
-    }.width('100%').height('100%').backgroundColor(this.dark ? '#151618' : '#FFFFFF')
+    }.width('100%').height('100%').backgroundColor(this.surfaceColor)
   }
 }

@@ -5,7 +5,7 @@
  * 仅用于查看界面样式；正式功能请运行 pages/Index（扫码登录后使用真实数据）。
  *
  * 视觉：中性浅灰白背景 + HarmonyOS 26（API 26）「沉浸光感」系统材质
- *       （uiMaterial.ImmersiveMaterial：THICK / ULTRA_THICK + 白色提亮 + 阴影）
+ *       （uiMaterial.ImmersiveMaterial：ULTRA_THIN / REGULAR / ULTRA_THICK + 白色提亮 + 阴影）
  *       + 悬浮顶栏 / 悬浮底栏 + 卡片厚模糊玻璃；低版本回退为白底 + BlurStyle.COMPONENT_THICK。
  * 动效：页面切换（登录/主界面/详情/发动态）转场、Tab 切换淡入上滑、Tab 指示条过渡。
  */
@@ -68,7 +68,7 @@ struct PreviewPage {
   // 设置（预览页用本地状态演示交互；正式 App 在 EntryAbility 里持久化）
   @State themeMode: string = 'system'; // system / light / dark
   @State accentStyle: string = 'forest';
-  @State glassLevel: number = 1;       // 0 清透 / 1 标准 / 2 浓厚
+  @State glassLevel: number = 2;       // 0 清透 / 1 标准 / 2 浓厚
   @State animEnabled: boolean = true;
   @State systemDark: boolean = false;
   @State settingsOpen: boolean = false;
@@ -201,7 +201,7 @@ struct PreviewPage {
   private resetSettings(): void {
     this.themeMode = 'system';
     this.accentStyle = 'forest';
-    this.glassLevel = 1;
+    this.glassLevel = 2;
     this.animEnabled = true;
     this.initGlass();
     this.toast('已恢复默认设置（演示）');
@@ -249,8 +249,8 @@ struct PreviewPage {
       this.hasGlass = true;
       const d: boolean = this.darkNow();
       const barStyle: uiMaterial.ImmersiveStyle = this.glassLevel === 0
-        ? uiMaterial.ImmersiveStyle.THICK
-        : uiMaterial.ImmersiveStyle.ULTRA_THICK;
+        ? uiMaterial.ImmersiveStyle.ULTRA_THIN
+        : (this.glassLevel === 2 ? uiMaterial.ImmersiveStyle.ULTRA_THICK : uiMaterial.ImmersiveStyle.REGULAR);
       let barTint: string = '#66FFFFFF';
       if (d) {
         barTint = this.glassLevel === 0 ? '#26000000' : (this.glassLevel === 2 ? '#66000000' : '#40000000');
@@ -261,7 +261,8 @@ struct PreviewPage {
         style: barStyle,
         materialColor: barTint,
         applyShadow: true,
-        interactive: true
+        interactive: true,
+        lightEffect: { color: Color.White }
       });
     } else {
       this.hasGlass = false;
@@ -719,7 +720,9 @@ struct PreviewPage {
   ComposeDemo() {
     Column() {
       Row() {
-        Text('← 取消').fontSize(15).fontColor(this.accentInk()).onClick(() => {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(20).fontColor([this.accentInk()])
+        }.width(40).height(40).padding(0).backgroundColor(Color.Transparent).accessibilityText('取消').onClick(() => {
           this.composeOpen = false;
         })
         Text('发布动态').fontSize(17).fontWeight(FontWeight.Bold).margin({ left: 12 })
@@ -798,7 +801,9 @@ struct PreviewPage {
   DetailDemo() {
     Column() {
       Row() {
-        Text('← 返回').fontSize(15).fontColor(this.accentInk()).onClick(() => {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.accentInk()])
+        }.width(40).height(40).padding(0).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(() => {
           this.detailOpen = false;
         })
         Text('动态详情').fontSize(17).fontWeight(FontWeight.Bold).margin({ left: 12 })
@@ -1193,7 +1198,9 @@ struct PreviewPage {
   SettingsDemo() {
     Column() {
       Row() {
-        Text('← 返回').fontSize(15).fontColor(this.accentInk()).onClick(() => {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.accentInk()])
+        }.width(40).height(40).padding(0).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(() => {
           this.settingsOpen = false;
         })
         Text('设置').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ left: 12 })
@@ -1303,7 +1310,7 @@ struct PreviewPage {
             .onClick(() => {
               this.resetSettings();
             })
-            Text('默认：跟随系统 · 森林绿配色 · 标准玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
+            Text('默认：跟随系统 · 森林绿配色 · 浓厚玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
             Text('枝间 v1.3.1 · 本地界面预览，演示设置不会保存。')
@@ -1345,11 +1352,10 @@ struct PreviewPage {
 
   @Builder
   ChoiceChip(label: string, selected: boolean, kind: string, value: string) {
-    Text(label)
+    Button(label, { type: ButtonType.Capsule }).padding(0)
       .fontSize(13)
       .fontWeight(selected ? FontWeight.Medium : FontWeight.Normal)
       .fontColor(selected ? this.onAccent() : this.tc('#666666'))
-      .textAlign(TextAlign.Center)
       .height(36)
       .layoutWeight(1)
       .borderRadius(18)
@@ -1386,14 +1392,13 @@ struct PreviewPage {
           .alignItems(HorizontalAlign.Start)
           .margin({ left: 12 })
           Blank()
-          Text('设置')
-            .fontSize(13).fontColor(this.tc('#111111'))
-            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-            .backgroundColor(this.cardBg())
-            .backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-            .border({ width: 1.5, color: this.cardBorder() })
-            .borderRadius(16)
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.gearshape')).fontSize(21).fontColor([this.tc('#111111')])
+          }.width(44).height(44).padding(0).accessibilityText('设置')
+            .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
+            .backgroundBlurStyle(this.hasGlass ? BlurStyle.NONE : this.cardBlur())
+            .border({ width: 1, color: this.barBorder() })
+            .systemMaterial(this.glassBar)
             .onClick(() => {
               this.settingsOpen = true;
             })
@@ -1774,12 +1779,9 @@ struct PreviewPage {
           }
         })
       // 关闭按钮
-      Text('✕')
-        .fontSize(16)
-        .fontColor('#FFFFFF')
-        .width(36)
-        .height(36)
-        .textAlign(TextAlign.Center)
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([Color.White])
+      }.width(36).height(36).padding(0).accessibilityText('关闭图片')
         .backgroundColor('#66000000')
         .borderRadius(18)
         .position({ right: 18, top: 48 })
@@ -1788,7 +1790,7 @@ struct PreviewPage {
           this.closePreview();
         })
       // 操作提示
-      Text(this.previewScale > 1.01 ? Math.round(this.previewScale * 100) + '% · 拖动查看 · 点 ✕ 关闭' : '双指缩放 · 点图片或空白处关闭')
+      Text(this.previewScale > 1.01 ? Math.round(this.previewScale * 100) + '% · 拖动查看 · 点右上角关闭' : '双指缩放 · 点图片或空白处关闭')
         .fontSize(12)
         .fontColor('#D9FFFFFF')
         .width('100%')

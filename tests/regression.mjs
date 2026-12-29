@@ -212,7 +212,7 @@ function detailFixture() {
     detailComments:[], commentDraft:'  ', commentImage:'', replyTargetId:'', detailLoading:false,
     discoverSource:{setItems(){}}, notices:[], discoverPosts:[], discoverSeq:3, searchSeq:0, bookmarks:[], recentSearches:[],
     composePrefs:{ putSync:(k,v)=>writes.set(k,v), deleteSync:k=>writes.delete(k), flush:async()=>{} },
-    blurInput() {}, toast() {}, syncFeedPost() {}, supplementSearchTopics() {}
+    blurInput() {}, toast() {}, syncFeedPost() {}, supplementSearchTopics() {}, updateSystemBars() {}
   });
   return { api, page, env, frames, calls, writes };
 }

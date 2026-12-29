@@ -26,19 +26,21 @@ export struct AccentPicker {
   build() {
     Row({ space: 6 }) {
       ForEach(PALETTES, (p: BranchPalette) => {
-        Column({ space: 6 }) {
-          Stack() {
-            Circle().width(24).height(24).fill(p.key === 'yellow' ? p.light : (this.dark ? p.dark : p.light))
-            if (this.current === p.key) {
-              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(14)
-                .fontWeight(FontWeight.Bold).fontColor([p.key === 'yellow' ? '#111111' : (this.dark ? '#142320' : '#FFFFFF')])
+        Button({ type: ButtonType.Normal }) {
+          Column({ space: 6 }) {
+            Stack() {
+              Circle().width(24).height(24).fill(p.key === 'yellow' ? p.light : (this.dark ? p.dark : p.light))
+              if (this.current === p.key) {
+                SymbolGlyph($r('sys.symbol.checkmark')).fontSize(14)
+                  .fontWeight(FontWeight.Bold).fontColor([p.key === 'yellow' ? '#111111' : (this.dark ? '#142320' : '#FFFFFF')])
+              }
             }
+            Text(p.label).fontSize(12).maxLines(1)
+              .fontColor(this.dark ? '#F2F4F3' : '#111111')
+              .fontWeight(this.current === p.key ? FontWeight.Bold : FontWeight.Normal)
           }
-          Text(p.label).fontSize(12).maxLines(1)
-            .fontColor(this.dark ? '#F2F4F3' : '#111111')
-            .fontWeight(this.current === p.key ? FontWeight.Bold : FontWeight.Normal)
-        }
-        .layoutWeight(1).height(66).justifyContent(FlexAlign.Center).borderRadius(14)
+        }.padding(0)
+        .layoutWeight(1).height(66).borderRadius(14)
         .backgroundColor(this.current === p.key ? (this.dark ? p.softDark : p.softLight) : Color.Transparent)
         .accessibilityGroup(true)
         .accessibilityText(p.label + (this.current === p.key ? '，已选中' : ''))
