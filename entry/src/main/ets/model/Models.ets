@@ -241,6 +241,7 @@ export interface TopicUi {
 
 export interface CommentUi {
   id: string;
+  createdMillis: number;
   imageUrls: string[];
   replies: CommentUi[];
   content: string;

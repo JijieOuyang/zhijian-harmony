@@ -364,6 +364,7 @@ struct Index {
 
   // 主界面
   @State activeTab: number = 0;
+  @State tabPulse: number = 0;
 
   // 关注动态
   @State feed: PostUi[] = [];
@@ -398,6 +399,7 @@ struct Index {
   @State storyCommentsHasMore: boolean = false;
   @State storyComments: CommentUi[] = [];
   @State storyCommentsLoading: boolean = false;
+  @State storyOrder: string = 'LIKES';
   @State storyCommentsError: string = '';
   @State storyLikeBusy: boolean = false;
   @State storyComposeOpen: boolean = false;
@@ -486,6 +488,8 @@ struct Index {
   @State detailExists: boolean = false;
   @State detailComments: CommentUi[] = [];
   @State detailHasMoreComments: boolean = false;
+  @State detailOrder: string = 'LIKES';
+  @State sortingComments: boolean = false;
   @State detailLoading: boolean = false;
   @State detailCommentsError: boolean = false;
   @State replyTargetId: string = '';
@@ -1786,23 +1790,23 @@ struct Index {
     this.storyLikeBusy = false;
   }
 
-  private async loadActiveStoryComments(more: boolean = false): Promise<void> {
+  private async loadActiveStoryComments(more: boolean = false, order: string = this.storyOrder): Promise<void> {
     const story = this.activeStory();
     if (!story.id || !this.storyOpen || this.storySheetMode !== 'comments') { return; }
     if (more && (this.storyCommentsLoading || !this.storyCommentsHasMore)) { return; }
     const seq = ++this.storyCommentsSeq;
     this.storyCommentsLoading = true;
     this.storyCommentsError = '';
-    if (!more) {
+    if (!more && order === this.storyOrder) {
       this.storyComments = [];
       this.storyCommentCursor = null;
       this.storyCommentsHasMore = false;
     }
     try {
-      const page = await JikeApi.get().getStoryComments(story.id, this.storyCommentCursor);
+      const page = await JikeApi.get().getStoryComments(story.id, more ? this.storyCommentCursor : null, order);
       if (seq !== this.storyCommentsSeq || !this.storyOpen || this.storySheetMode !== 'comments' ||
         this.activeStory().id !== story.id) { return; }
-      const rows = this.storyComments.slice();
+      const rows: CommentUi[] = more ? this.storyComments.slice() : [];
       const seen = new Set<string>(rows.map((c: CommentUi) => c.id));
       for (const comment of page.comments) {
         if (!comment.id || !seen.has(comment.id)) {
@@ -1810,13 +1814,15 @@ struct Index {
           rows.push(comment);
         }
       }
+      this.storyOrder = order;
       this.storyComments = rows;
       this.storyCommentCursor = page.loadMoreKey;
       this.storyCommentsHasMore = this.hasNextPage(this.storyCommentCursors, !more, page.loadMoreKey, page.comments.length);
     } catch (err) {
       if (seq !== this.storyCommentsSeq || !this.storyOpen || this.storySheetMode !== 'comments' ||
         this.activeStory().id !== story.id) { return; }
-      this.storyCommentsError = (err as Error).message || '评论加载失败';
+      if (order !== this.storyOrder) { this.toast('排序加载失败，已保留原顺序'); }
+      else { this.storyCommentsError = (err as Error).message || '评论加载失败'; }
     } finally {
       if (seq === this.storyCommentsSeq) { this.storyCommentsLoading = false; }
     }
@@ -1828,6 +1834,7 @@ struct Index {
     }
     this.stopStoryTimer();
     this.storySheetMode = 'comments';
+    this.storyOrder = 'LIKES';
     this.loadActiveStoryComments();
   }
 
@@ -2064,6 +2071,8 @@ struct Index {
     this.detail = item;
     this.detailExists = true;
     this.detailPostId = item.id;
+    this.detailOrder = 'LIKES';
+    this.sortingComments = false;
     this.detailComments = [];
     this.commentCursor = null;
     this.detailHasMoreComments = false;
@@ -2204,16 +2213,40 @@ struct Index {
     }
   }
 
-  private async reloadComments(): Promise<void> {
+  // 仅排列一级评论，回复始终跟随原评论。无有效时间的记录排在同组末尾。
+  private sortedComments(rows: CommentUi[], order: string): CommentUi[] {
+    return rows.slice().sort((a: CommentUi, b: CommentUi) => {
+      const time = b.createdMillis - a.createdMillis;
+      const likes = b.likeCount - a.likeCount;
+      return order === 'TIME' ? (time || likes) : (likes || time);
+    });
+  }
+
+  private selectCommentOrder(order: string, story: boolean): void {
+    if (order !== 'TIME' && order !== 'LIKES') { return; }
+    if (story) {
+      if (this.storyCommentsLoading || this.storyOrder === order) { return; }
+      if (this.storyCommentsHasMore) { this.loadActiveStoryComments(false, order); }
+      else { this.storyOrder = order; }
+      return;
+    }
+    if (this.sortingComments || this.detailLoading || this.commentSending || this.detailOrder === order) { return; }
+    if (this.detailHasMoreComments) { this.reloadComments(order); }
+    else { this.detailOrder = order; }
+  }
+
+  private async reloadComments(order: string = this.detailOrder): Promise<void> {
     const seq: number = this.detailReqSeq;
     const postId: string = this.detailPostId;
     const request = ++this.commentsSeq;
+    this.sortingComments = order !== this.detailOrder;
     this.commentMoreLoading = false;
     try {
-      const page = await JikeApi.get().getComments(postId, null, this.commentType());
+      const page = await JikeApi.get().getComments(postId, null, this.commentType(), order);
       if (seq !== this.detailReqSeq || request !== this.commentsSeq) {
         return;
       }
+      this.detailOrder = order;
       this.detailComments = page.comments;
       this.commentCursor = page.loadMoreKey;
       this.detailHasMoreComments = page.loadMoreKey !== null;
@@ -2222,17 +2255,20 @@ struct Index {
       if (seq !== this.detailReqSeq || request !== this.commentsSeq) {
         return;
       }
+      if (this.sortingComments) { this.toast('排序加载失败，已保留原顺序'); }
       // 刷新评论失败时保留已有评论；首次加载失败标记为错误态，与「暂无评论」区分
       if (this.detailComments.length === 0) {
         this.detailHasMoreComments = false;
         this.commentCursor = null;
         this.detailCommentsError = true;
       }
+    } finally {
+      if (seq === this.detailReqSeq && request === this.commentsSeq) { this.sortingComments = false; }
     }
   }
 
   private async loadMoreComments(): Promise<void> {
-    if (this.commentCursor === null || this.commentMoreLoading) {
+    if (this.commentCursor === null || this.commentMoreLoading || this.sortingComments) {
       return;
     }
     const seq: number = this.detailReqSeq;
@@ -2241,7 +2277,7 @@ struct Index {
     const postId: string = this.detailPostId;
     this.commentMoreLoading = true;
     try {
-      const page = await JikeApi.get().getComments(postId, cursor, this.commentType());
+      const page = await JikeApi.get().getComments(postId, cursor, this.commentType(), this.detailOrder);
       if (seq !== this.detailReqSeq || request !== this.commentsSeq) {
         return;
       }
@@ -2373,8 +2409,9 @@ struct Index {
       }
       arr.push({
         id: cur.id,
-          imageUrls: cur.imageUrls,
-          replies: cur.replies,
+        imageUrls: cur.imageUrls,
+        replies: cur.replies,
+        createdMillis: cur.createdMillis,
         content: cur.content,
         timeText: cur.timeText,
         authorName: cur.authorName,
@@ -3409,7 +3446,10 @@ struct Index {
         for (const value of saved as string[]) {
           try {
             const row = JSON.parse(value) as string[];
-            if (Array.isArray(row) && (row.length === 4 || row.length === 6 || (row.length >= 7 && row.length <= 10 && row[6] === 'v2')) && row.every((v: string) => typeof v === 'string') && row[0]) {
+            if (Array.isArray(row) && (row.length === 4 || row.length === 6 ||
+              (row.length >= 7 && row.length <= 10 && row[6] === 'v2') ||
+              (row.length >= 8 && row.length <= 11 && row[6] === 'v3')) &&
+              row.every((v: string) => typeof v === 'string') && row[0]) {
               const item = emptyPostUi();
               item.id = row[0];
               item.type = row[1];
@@ -3417,8 +3457,11 @@ struct Index {
               item.content = row[3];
               item.targetContent = row[4] || '';
               item.linkTitle = row[5] || '';
-              if (row[6] === 'v2') {
-                item.savedPreviewUrls = row.slice(7).filter((url: string) => url.length <= 1024 && isWebAddress(url));
+              if (row[6] === 'v3' && row[7].length <= 1024 && isWebAddress(row[7])) {
+                item.avatarUrl = row[7];
+              }
+              if (row[6] === 'v2' || row[6] === 'v3') {
+                item.savedPreviewUrls = row.slice(row[6] === 'v3' ? 8 : 7).filter((url: string) => url.length <= 1024 && isWebAddress(url));
               }
               rows.push(item);
             }
@@ -3628,6 +3671,7 @@ struct Index {
       const reply = this.replyTargetId;
       const replyName = this.replyTargetName;
       const comments = this.detailComments;
+      const order = this.detailOrder;
       const cursor = this.commentCursor;
       const more = this.detailHasMoreComments;
       const scope = this.detailSourceScope;
@@ -3642,6 +3686,8 @@ struct Index {
         this.detailSourceScope = scope;
         this.detailSourceHeight = height;
         this.detailComments = comments;
+        this.detailOrder = order;
+        this.sortingComments = false;
         this.commentCursor = cursor;
         this.detailHasMoreComments = more;
         this.detailCommentsError = false;
@@ -4232,12 +4278,23 @@ struct Index {
     this.lastTabTap = index;
     this.switchTab(index);
   }
+  private animateSelectedTab(): void {
+    this.tabPulse = 0;
+    if (!this.animEnabled) { return; }
+    this.getUIContext().keyframeAnimateTo({}, [
+      { duration: 115, curve: Curve.EaseOut, event: () => { this.tabPulse = 1; } },
+      { duration: 100, curve: Curve.EaseInOut, event: () => { this.tabPulse = -0.35; } },
+      { duration: 140, curve: Curve.EaseOut, event: () => { this.tabPulse = 0; } }
+    ]);
+  }
+
   private switchTab(index: number): void {
     this.resetBar();
     this.cancelPaging();
     this.blurInput();
     const wasActive: number = this.activeTab;
     this.activeTab = index;
+    if (wasActive !== index) { this.animateSelectedTab(); }
     if (index === 0) {
       if (wasActive === 0) {
         if (this.feedRefreshBusy) { return; }
@@ -4969,29 +5026,35 @@ struct Index {
   @Builder
   TabItem(title: string, index: number) {
     Column() {
-      if (index === 0) {
-        SymbolGlyph(this.activeTab === index ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
-          .fontSize(22).fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-      } else if (index === 1) {
-        Stack() {
-          Circle().width(18).height(18).fill(Color.Transparent).strokeWidth(1.6)
-            .stroke(this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB'))
-          SymbolGlyph($r('sys.symbol.compass')).fontSize(15).rotate({ angle: 38 })
-            .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-        }.width(22).height(22)
-      } else if (index === 2) {
-        Stack({ alignContent: Alignment.TopEnd }) {
-          SymbolGlyph($r('sys.symbol.bell')).fontSize(22)
-            .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-          if (this.unreadCount > 0) {
-            Circle().width(8).height(8).fill(this.accentCoral()).translate({ x: 2 })
-              .accessibilityText('有未读通知')
+      Stack() {
+        if (index === 0) {
+          SymbolGlyph(this.activeTab === index ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
+            .fontSize(22).fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+        } else if (index === 1) {
+          Stack() {
+            Circle().width(18).height(18).fill(Color.Transparent).strokeWidth(1.6)
+              .stroke(this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB'))
+            SymbolGlyph($r('sys.symbol.compass')).fontSize(15).rotate({ angle: 38 + (this.activeTab === index ? 52 * this.tabPulse : 0) })
+              .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+          }.width(22).height(22)
+        } else if (index === 2) {
+          Stack({ alignContent: Alignment.TopEnd }) {
+            SymbolGlyph($r('sys.symbol.bell')).fontSize(22)
+              .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+            if (this.unreadCount > 0) {
+              Circle().width(8).height(8).fill(this.accentCoral()).translate({ x: 2 })
+                .accessibilityText('有未读通知')
+            }
           }
+        } else {
+          SymbolGlyph($r('sys.symbol.person')).fontSize(22)
+            .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
         }
-      } else {
-        SymbolGlyph($r('sys.symbol.person')).fontSize(22)
-          .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-      }
+      }.width(24).height(23)
+        .translate({ y: this.activeTab === index ? this.tabPulse * (index === 0 ? -4 : -1) : 0 })
+        .scale({ x: this.activeTab === index ? 1 + this.tabPulse * (index === 3 ? 0.22 : 0.10) : 1,
+          y: this.activeTab === index ? 1 + this.tabPulse * (index === 3 ? 0.22 : 0.10) : 1 })
+        .rotate({ angle: index === 2 && this.activeTab === index ? -22 * this.tabPulse : 0, centerY: '15%' })
       Text(title)
         .fontSize(12)
         .margin({ top: 3 })
@@ -5520,7 +5583,7 @@ struct Index {
 
   // 仅在旧记录出现在视口中时补图。账号切换或取消收藏后丢弃迟到的响应。
   private async fillSavedPhotos(item: PostUi): Promise<void> {
-    if (item.savedPreviewUrls !== undefined || this.fetchingSaved.has(item.id)) { return; }
+    if ((item.savedPreviewUrls !== undefined && item.avatarUrl) || this.fetchingSaved.has(item.id)) { return; }
     const epoch = this.sessionEpoch;
     this.fetchingSaved.add(item.id);
     try {
@@ -5530,9 +5593,10 @@ struct Index {
       }
       if (!post || post.id !== item.id || this.sessionEpoch !== epoch || this.bookmarkWriting) { return; }
       const updated = copyPost(item);
-      updated.savedPreviewUrls = this.bookmarkPhotos(post);
+      updated.savedPreviewUrls = item.savedPreviewUrls ?? this.bookmarkPhotos(post);
+      updated.avatarUrl = item.avatarUrl || post.avatarUrl || '';
       this.bookmarks = this.bookmarks.map((row: PostUi) =>
-        row.id === item.id && row.savedPreviewUrls === undefined ? updated : row);
+        row.id === item.id && row.avatarUrl === item.avatarUrl && row.savedPreviewUrls === item.savedPreviewUrls ? updated : row);
     } catch (_) {
       // 保留旧摘要，详情不可用时不阻塞其它收藏。
     } finally {
@@ -5557,7 +5621,8 @@ struct Index {
       const entries = next.map((p: PostUi) => {
         const row = [p.id, p.type, p.authorName.slice(0, 48), (p.content || '').slice(0, 120),
           (p.targetContent || '').slice(0, 120), (p.linkTitle || '').slice(0, 80)];
-        return JSON.stringify(p.savedPreviewUrls === undefined ? row : row.concat(['v2'], p.savedPreviewUrls));
+        const avatar = p.avatarUrl && p.avatarUrl.length <= 1024 && isWebAddress(p.avatarUrl) ? p.avatarUrl : '';
+        return JSON.stringify(p.savedPreviewUrls === undefined ? row : row.concat(['v3', avatar], p.savedPreviewUrls));
       });
       if (entries.length > 0) { store.putSync('bookmarks_v1', entries); }
       else { store.deleteSync('bookmarks_v1'); }
@@ -5742,10 +5807,10 @@ struct Index {
   }
 
   @Builder
-  CompactText(body: CompactBody, quoted: boolean, expanded: boolean) {
+  CompactText(body: CompactBody, quoted: boolean, expanded: boolean, comment: boolean = false) {
     if (body.text) {
-      Text(body.text).fontSize(quoted ? (expanded ? 14 : 13) : 16)
-        .lineHeight(quoted ? 21 : 24).margin({ top: quoted ? 4 : 8 }).constraintSize({ maxWidth: '100%' })
+      Text(body.text).fontSize(comment ? 15 : (quoted ? (expanded ? 14 : 13) : 16))
+        .lineHeight(comment ? 24 : (quoted ? 21 : 24)).margin({ top: quoted ? 4 : 8 }).constraintSize({ maxWidth: '100%' })
         .maxLines(expanded ? 10000 : (quoted ? 4 : 10)).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor(this.tc(quoted && !expanded ? '#555555' : '#111111'))
         .copyOption(expanded ? CopyOptions.LocalDevice : CopyOptions.None)
@@ -5938,6 +6003,86 @@ struct Index {
   }
 
   @Builder
+  CommentSort(story: boolean) {
+    Row({ space: 2 }) {
+      ForEach(['TIME', 'LIKES'], (order: string) => {
+        Button(order === 'TIME' ? '最新' : '最赞', { type: ButtonType.Capsule })
+          .fontSize(13).fontWeight(FontWeight.Medium).height(32).width(52).padding(0)
+          .fontColor((story ? this.storyOrder : this.detailOrder) === order ? this.accentInk() : this.tc('#666666'))
+          .backgroundColor((story ? this.storyOrder : this.detailOrder) === order ? this.cardBg() : Color.Transparent)
+          .accessibilityText((order === 'TIME' ? '按时间从新到旧' : '按点赞数从高到低') +
+            ((story ? this.storyOrder : this.detailOrder) === order ? '，已选中' : ''))
+          .onClick(() => { this.selectCommentOrder(order, story); })
+      }, (order: string) => order)
+    }.padding(3).borderRadius(19).backgroundColor(this.pc('#F1F3F5', '#303433'))
+  }
+
+  @Builder
+  CommentRow(c: CommentUi) {
+    Row({ space: 11 }) {
+      Stack() { this.UserAvatar(c.authorAvatar, c.authorName, 36) }
+        .accessibilityText('用户主页')
+        .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
+      Column() {
+        Row({ space: 6 }) {
+          Text(c.authorName || '即友').fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor(this.tc('#555555')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '78%' })
+            .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
+          if (c.authorUsername && c.authorUsername === this.detail.authorUsername) {
+            Text('作者').fontSize(11).fontColor(this.accentInk())
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 }).borderRadius(6).backgroundColor(this.accentSoftBg())
+          }
+        }.width('100%')
+        if (c.content) {
+          this.CompactText(compactBody(c.content), true, true, true)
+        }
+        if (c.imageUrls.length > 0) {
+          this.ImageGrid(c.imageUrls, [], c.id, 'comment')
+        }
+        Row({ space: 8 }) {
+          if (c.timeText) {
+            Text(c.timeText).fontSize(12).fontColor(this.tc('#888888')).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '46%' })
+          }
+          Button('回复').fontSize(13).fontColor(this.tc('#666666')).height(36)
+            .padding({ left: 4, right: 4 }).backgroundColor(Color.Transparent)
+            .onClick(() => { this.replyTo(c); })
+          Blank()
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: 5 }) {
+              this.LineIcon(c.liked ? 'heart_fill' : 'heart', 17, c.liked ? this.accentCoralInk() : this.tc('#888888'))
+              if (c.likeCount > 0) {
+                Text(String(c.likeCount)).fontSize(13).fontColor(c.liked ? this.accentCoralInk() : this.tc('#666666'))
+              }
+            }
+          }.height(38).constraintSize({ minWidth: 38 }).padding({ left: 6, right: 5 })
+            .backgroundColor(Color.Transparent).accessibilityText((c.liked ? '取消点赞 ' : '点赞 ') + c.likeCount)
+            .onClick(() => { this.toggleCommentLike(c.id); })
+        }.width('100%').margin({ top: 3 })
+        if (c.replies.length > 0) {
+          Column({ space: 10 }) {
+            ForEach(c.replies, (reply: CommentUi) => {
+              Text() {
+                Span(reply.authorName + (reply.authorUsername && reply.authorUsername === this.detail.authorUsername ? ' · 作者' : '') + '  ')
+                  .fontColor(this.accentInk()).fontWeight(FontWeight.Medium)
+                  .onClick(() => { this.openUser(reply.authorUsername, reply.authorName); })
+                Span(reply.content).fontColor(this.tc('#444444'))
+              }.fontSize(14).lineHeight(22).width('100%').onClick(() => { this.replyTo(reply); })
+              if (reply.imageUrls.length > 0) {
+                this.ImageGrid(reply.imageUrls, [], reply.id, 'reply')
+              }
+            }, (reply: CommentUi) => reply.id)
+          }.padding(12).width('100%').margin({ top: 3, bottom: 6 }).borderRadius(12)
+            .backgroundColor(this.pc('#F5F6F8', '#2C2C2E'))
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ top: 16, bottom: 9 }).alignItems(VerticalAlign.Top)
+      .border({ width: { bottom: 0.5 }, color: this.pc('#ECEFF0', '#35393A') })
+      .onClick(() => { this.replyTo(c); })
+  }
+
+  @Builder
   DetailView() {
     Column() {
       // 顶部只保留独立圆形返回按钮（「动态详情」标题板块已移除）
@@ -6081,9 +6226,17 @@ struct Index {
               .border({ width: 0, color: this.cardBorder() }).borderRadius(14).shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
 
             Column() {
-              Text(this.detail.commentCount > 0 ? '评论（' + this.detail.commentCount + '）' : '评论')
-                .fontSize(15).fontWeight(FontWeight.Bold).width('100%').margin({ bottom: 6 })
-                .fontColor(this.tc('#111111'))
+              Row({ space: 7 }) {
+                Text('评论').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+                if (this.detail.commentCount > 0) {
+                  Text(String(this.detail.commentCount)).fontSize(14).fontColor(this.tc('#888888'))
+                }
+                Blank()
+                if (this.sortingComments) { LoadingProgress().width(16).height(16) }
+                if (this.detailComments.length > 1 || this.detailHasMoreComments) {
+                  this.CommentSort(false)
+                }
+              }.width('100%').margin({ bottom: 4 })
               if (this.detailLoading) {
                 Row() {
                   LoadingProgress().width(20).height(20)
@@ -6108,87 +6261,19 @@ struct Index {
               } else if (this.detailComments.length === 0) {
                 Text('还没有评论，来抢沙发').fontSize(12).fontColor(this.tc('#999999')).padding(8)
               } else {
-                ForEach(this.detailComments, (c: CommentUi) => {
-                  Row() {
-                    Stack() { this.UserAvatar(c.authorAvatar, c.authorName, 30) }
-                      .accessibilityText('用户主页')
-                      .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
-                    Column() {
-                      Row() {
-                        Text(c.authorName).fontSize(13).fontWeight(FontWeight.Medium)
-                          .fontColor(this.tc('#111111'))
-                          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .constraintSize({ maxWidth: '52%' })
-                          .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
-                        if (c.authorUsername !== '' && c.authorUsername === this.detail.authorUsername) {
-                          Text('作者').fontSize(11).fontColor(this.accentInk()).margin({ left: 5 })
-                            .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(6).backgroundColor(this.accentSoftBg())
-                        }
-                        Blank()
-                        Text(c.timeText).fontSize(11).fontColor(this.tc('#999999'))
-                      }
-                      .width('100%')
-                      if (c.content !== '') {
-                        this.CompactText(compactBody(c.content), true, true)
-                      }
-                      if (c.imageUrls.length > 0) {
-                        this.ImageGrid(c.imageUrls, [], c.id, 'comment')
-                      }
-                      if (c.replies.length > 0) {
-                        Column({ space: 6 }) {
-                          ForEach(c.replies, (r: CommentUi) => {
-                            Text() {
-                              Span(r.authorName + (r.authorUsername !== '' && r.authorUsername === this.detail.authorUsername ? ' · 作者' : '') + '  ')
-                                .fontColor(this.accentInk()).onClick(() => { this.openUser(r.authorUsername, r.authorName); })
-                              Span(r.content).fontColor(this.tc('#444444'))
-                            }.fontSize(13).width('100%').onClick(() => { this.replyTo(r); })
-                            if (r.imageUrls.length > 0) {
-                              this.ImageGrid(r.imageUrls, [], r.id, 'reply')
-                            }
-                          }, (r: CommentUi) => r.id)
-                        }.padding(8).width('100%').margin({ top: 6 }).borderRadius(8)
-                          .backgroundColor(this.pc('#F5F6F8', '#2C2C2E'))
-                      }
-                    }
-                    .layoutWeight(1)
-                    .margin({ left: 8 })
-                    .alignItems(HorizontalAlign.Start)
-
-                    // 评论点赞：心形线条图标放在该条评论右侧
-                    Row({ space: 4 }) {
-                      this.LineIcon(c.liked ? 'heart_fill' : 'heart', 16,
-                        c.liked ? this.accentCoralInk() : this.tc('#999999'))
-                      if (c.likeCount > 0) {
-                        Text(String(c.likeCount)).fontSize(11)
-                          .fontColor(c.liked ? this.accentCoralInk() : this.tc('#999999'))
-                      }
-                    }
-                    .margin({ left: 10 })
-                    .padding({ left: 4, right: 2, top: 8, bottom: 8 })
-                    .onClick(() => {
-                      this.toggleCommentLike(c.id);
-                    })
-                  }
-                  .width('100%')
-                  .padding({ top: 9, bottom: 9 })
-                  .border({ width: { bottom: 0.5 }, color: this.pc('#EEEEEE', '#3A3A3C') })
-                  .alignItems(VerticalAlign.Top)
-                  .onClick(() => {
-                    this.replyTo(c);
-                  })
-                }, (c: CommentUi) => this.commentsSeq + '_' + c.id + '_' + c.liked + '_' + c.likeCount)
+                ForEach(this.sortedComments(this.detailComments, this.detailOrder), (c: CommentUi) => {
+                  this.CommentRow(c)
+                }, (c: CommentUi, i: number) => JSON.stringify([this.commentsSeq, c.id || String(i), c.liked, c.likeCount]))
                 if (this.detailHasMoreComments) {
-                  Text(this.commentMoreLoading ? '加载评论中…' : '加载更多评论')
-                    .fontSize(13).fontColor(this.accentInk()).padding(8)
-                    .opacity(this.commentMoreLoading ? 0.55 : 1)
-                    .onClick(() => {
-                      this.loadMoreComments();
-                    })
+                  Button(this.commentMoreLoading ? '加载评论中…' : '加载更多评论')
+                    .fontSize(14).fontColor(this.accentInk()).height(40).margin({ top: 10 })
+                    .backgroundColor(this.accentSoftBg()).enabled(!this.commentMoreLoading && !this.sortingComments)
+                    .onClick(() => { this.loadMoreComments(); })
                 }
               }
             }
             .width('100%')
-            .padding(12)
+            .padding({ left: 15, right: 15, top: 14, bottom: 14 })
             .margin({ top: 10, bottom: 12 })
             .backgroundColor(this.cardBg())
             .backgroundBlurStyle(this.cardBlur())
@@ -6280,12 +6365,14 @@ struct Index {
   StorySheetOverlay() {
     Column() {
       Row() {
-      Text('评论').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+        Text('评论').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
         Blank()
+        if (this.storyCommentsLoading && this.storyComments.length > 0) { LoadingProgress().width(16).height(16) }
+        if (this.storyComments.length > 1 || this.storyCommentsHasMore) { this.CommentSort(true) }
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.xmark')).fontSize(13).fontColor([this.tc('#111111')])
         }
-        .width(32).height(32).padding(0).accessibilityText('关闭面板')
+        .width(32).height(32).padding(0).margin({ left: 10 }).accessibilityText('关闭面板')
         .borderRadius(16)
         .backgroundColor(this.pc('#14000000', '#33FFFFFF'))
         .onClick(() => {
@@ -6337,42 +6424,26 @@ struct Index {
           .justifyContent(FlexAlign.Center)
         } else {
           List() {
-            ForEach(this.storyComments, (c: CommentUi) => {
+            ForEach(this.sortedComments(this.storyComments, this.storyOrder), (c: CommentUi) => {
               ListItem() {
-                Row() {
-                  this.UserAvatar(c.authorAvatar, c.authorName, 34)
-                  Column() {
+                Row({ space: 11 }) {
+                  this.UserAvatar(c.authorAvatar, c.authorName, 36)
+                  Column({ space: 6 }) {
+                    Text(c.authorName || '即友').fontSize(14).fontWeight(FontWeight.Medium)
+                      .fontColor(this.tc('#555555')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(c.content).fontSize(15).lineHeight(24).fontColor(this.tc('#111111'))
                     Row() {
-                      Text(c.authorName !== '' ? c.authorName : '即友')
-                        .fontSize(13)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.tc('#111111'))
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .layoutWeight(1)
-                      Text(c.timeText)
-                        .fontSize(11)
-                        .fontColor(this.tc('#AAAAAA'))
-                        .margin({ left: 8 })
-                    }
-                    .width('100%')
-                    Text(c.content)
-                      .fontSize(13)
-                      .lineHeight(19)
-                      .fontColor(this.tc('#333333'))
-                      .margin({ top: 3 })
-                      .maxLines(4)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                  .margin({ left: 10 })
-                }
-                .width('100%')
-                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                .alignItems(VerticalAlign.Top)
+                      Text(c.timeText).fontSize(12).fontColor(this.tc('#888888'))
+                      Blank()
+                      if (c.likeCount > 0) {
+                        Text(String(c.likeCount) + ' 赞').fontSize(12).fontColor(this.tc('#888888'))
+                      }
+                    }.width('100%')
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
+                  .alignItems(VerticalAlign.Top)
               }
-            }, (c: CommentUi, i: number) => 'story_cm_' + (c.id || String(i)) + '_' + c.likeCount)
+            }, (c: CommentUi, i: number) => JSON.stringify([c.id || String(i), c.likeCount, c.content]))
             if (this.storyCommentsHasMore) {
               ListItem() {
                 Row() {
@@ -6384,7 +6455,8 @@ struct Index {
             }
           }
           .width('100%')
-          .height(200)
+          .height(268)
+          .divider({ strokeWidth: 0.5, color: this.pc('#ECEFF0', '#393B3F'), startMargin: 62, endMargin: 16 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
         }
@@ -7165,9 +7237,9 @@ struct Index {
     Stack() {
       Button({ type: ButtonType.Circle, stateEffect: true }) {
         SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(24).fontWeight(FontWeight.Medium)
-          .fontColor([this.tc('#111111')])
+          .fontColor([this.isYellow() ? '#111111' : this.onAccent()])
       }.width(56).height(56).padding(0)
-        .backgroundColor(this.pc('#8FFFFFFF', '#94161B1E'))
+        .backgroundColor(this.isYellow() ? '#F5FFD60A' : '#F5' + this.accentBg().slice(1))
         .accessibilityText('搜索动态、用户和圈子')
         .onTouch((event: TouchEvent) => {
           if (event.type === TouchType.Down) { this.searchPressed = true; }
@@ -7179,7 +7251,7 @@ struct Index {
       .backgroundBlurStyle(this.surfaceBlur())
       .systemMaterial(this.surfaceMaterial(this.glassLevel, this.darkNow()))
       .border({ width: 1, color: this.pc('#F0FFFFFF', '#69FFFFFF') })
-      .shadow({ radius: 16, color: this.pc('#40182D3C', '#99000000'), offsetY: 5 })
+      .shadow({ radius: 16, color: this.accentShadow(), offsetY: 5 })
       .scale({ x: this.searchPressed ? 0.92 : 1, y: this.searchPressed ? 0.92 : 1 })
       .animation({ duration: this.animEnabled ? 110 : 0, curve: Curve.EaseOut })
       .margin({ right: 20, bottom: this.gestureInset + 86 })
@@ -8742,30 +8814,35 @@ struct Index {
 
   @Builder
   SavedRow(item: PostUi) {
-    Row({ space: 8 }) {
-      Column({ space: 6 }) {
-        Text(item.authorName || '动态').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
-        if (item.content || item.targetContent || item.linkTitle || !item.savedPreviewUrls?.length) {
-          Text(item.content || item.targetContent || item.linkTitle || '图片动态').fontSize(14).maxLines(3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.tc('#555555'))
-        }
-        if (item.savedPreviewUrls?.length) {
-          Row({ space: 5 }) {
-            ForEach(item.savedPreviewUrls, (url: string) => {
-              Image(url).width('31%').aspectRatio(1).objectFit(ImageFit.Cover)
-                .borderRadius(9).backgroundColor(this.pc('#F1F2F4', '#252528')).draggable(false)
-            }, (url: string) => url)
-          }.width('100%').margin({ top: 2 })
-        }
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        .onClick(() => {
-          if (item.type === 'REPOST') { this.viewRepost(item.id, item); }
-          else { this.openDetailById(item.id); }
-        })
-        .bindContextMenu(this.CopyPostMenu(item), ResponseType.LongPress)
-      this.BookmarkButton(item)
-    }.width('100%').padding({ left: 14, right: 5, top: 12, bottom: 12 }).borderRadius(14)
-      .backgroundColor(this.cardBg()).margin({ bottom: 8 })
+    Column({ space: 9 }) {
+      Row({ space: 10 }) {
+        this.UserAvatar(item.avatarUrl || '', item.authorName || '即友', 36)
+        Text(item.authorName || '即友').fontSize(15).fontWeight(FontWeight.Medium)
+          .fontColor(this.tc('#111111')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.BookmarkButton(item)
+      }.width('100%')
+      if (item.content || item.targetContent || item.linkTitle || !item.savedPreviewUrls?.length) {
+        Text(item.content || item.targetContent || item.linkTitle || '图片动态')
+          .width('100%').fontSize(15).lineHeight(23).maxLines(4)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.tc('#333333'))
+      }
+      if (item.savedPreviewUrls?.length) {
+        Row({ space: 6 }) {
+          ForEach(item.savedPreviewUrls, (url: string) => {
+            Image(url).layoutWeight(1).aspectRatio(item.savedPreviewUrls?.length === 1 ? 2.1 : 1)
+              .objectFit(ImageFit.Cover).borderRadius(10)
+              .backgroundColor(this.pc('#F1F2F4', '#252528')).draggable(false)
+          }, (url: string) => url)
+        }.width('100%')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: 14, right: 14, top: 10, bottom: 15 }).borderRadius(16)
+      .backgroundColor(this.cardBg()).margin({ bottom: 12 })
+      .onClick(() => {
+        if (item.type === 'REPOST') { this.viewRepost(item.id, item); }
+        else { this.openDetailById(item.id); }
+      })
+      .bindContextMenu(this.CopyPostMenu(item), ResponseType.LongPress)
   }
 
   private filteredBookmarks(): PostUi[] {
@@ -8926,7 +9003,7 @@ struct Index {
           .onVisibleAreaChange([0], (visible: boolean) => {
             if (visible) { this.fillSavedPhotos(item); }
           })
-        }, (item: PostUi) => JSON.stringify([item.id, item.savedPreviewUrls]))
+        }, (item: PostUi) => JSON.stringify([item.id, item.avatarUrl, item.savedPreviewUrls]))
       } else if (this.myPosts.length > 0) {
         LazyForEach(this.myPostsSource, (item: PostUi) => {
           ListItem() {

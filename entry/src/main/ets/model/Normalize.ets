@@ -304,8 +304,10 @@ export function toCommentUi(comment: ApiComment, nested: boolean = false): Comme
       if (reply && reply.id) { replies.push(toCommentUi(reply, true)); }
     }
   }
+  const millis = Date.parse(textOr(comment.createdAt));
   return {
     id: textOr(comment.id),
+    createdMillis: Number.isFinite(millis) ? millis : 0,
     imageUrls: images,
     replies: replies,
     content: textOr(comment.content),

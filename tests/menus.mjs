@@ -743,3 +743,35 @@ test('转发：卡片及引用区空白进入原动态，蓝色链接不占整�
   assert.match(method('CompactText'),/constraintSize\(\{ maxWidth: '100%' \}\)[\s\S]*openSharedLink/);
   assert.match(method('InteractionBar'),/this\.openDetail\(item, scope, true\)/);
 });
+
+test('收藏：作者头像和三张图可恢复，兼容旧版图片预览，过滤非法头像地址',async()=>{
+  const {page,values}=fixture();
+  const photo='https://img.example.org/photo.jpg', avatar='https://img.example.org/author.jpg';
+  await page.toggleBookmark({id:'p',type:'ORIGINAL_POST',authorName:'A',avatarUrl:avatar,imageUrls:[photo]});
+  values.get('bookmarks_v1').push(JSON.stringify(['old','ORIGINAL_POST','B','旧收藏','','','v2',photo]),
+    JSON.stringify(['bad','REPOST','C','转发','','','v3','file:///bad',photo]));
+  page.bookmarks=[];
+  await page.initComposeState('one',1);
+  assert.equal(page.bookmarks[0].avatarUrl,avatar);
+  assert.equal(page.bookmarks[0].savedPreviewUrls[0],photo);
+  assert.equal(page.bookmarks[1].savedPreviewUrls[0],photo);
+  assert.ok(!page.bookmarks[2].avatarUrl);
+  page.findPostById=()=>({id:'old',avatarUrl:avatar,imageUrls:[]});
+  await page.fillSavedPhotos(page.bookmarks[1]);
+  assert.equal(page.bookmarks[1].avatarUrl,avatar);
+  assert.equal(page.bookmarks[1].savedPreviewUrls[0],photo);
+});
+
+test('状态评论：最新和最赞从不同的首屏开始，分页跟随当前顺序',async()=>{
+  const {page,api}=fixture(),requests=[];
+  Object.assign(page,{storyOrder:'LIKES',storyOpen:true,storySheetMode:'comments',activeStory:()=>({id:'s'})});
+  api.getStoryComments=async(id,key,order)=>{
+    requests.push([key,order]);
+    return {comments:[{id:key||order}],loadMoreKey:key?null:order+'-more'};
+  };
+  await page.loadActiveStoryComments();
+  await page.loadActiveStoryComments(false,'TIME');
+  await page.loadActiveStoryComments(true);
+  assert.deepEqual(requests,[[null,'LIKES'],[null,'TIME'],['TIME-more','TIME']]);
+  assert.equal(page.storyComments.map(c=>c.id).join(','),'TIME,TIME-more');
+});

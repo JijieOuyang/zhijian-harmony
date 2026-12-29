@@ -24,7 +24,7 @@ const names = [
   'loadMyPosts','profilePage','loadMoreMyPosts','loadUserPosts','nearProfileEnd','localPhone',
   'schedulePaging','canPage','cancelPaging','trackCursor','myUsername','resetBar','filteredBookmarks',
   'resumeOnline','emptyOfflineTab','checkNetwork','routeChanged','handleTabTap',
-  'switchTab', 'refreshHome', 'cancelFeedRefresh', 'trackFeed', 'finishPreview', 'changeStory','activeStory','nextStory','prevStory', 'darkNow', 'pc', 'isYellow', 'accentBg', 'onAccent', 'accentInk', 'pageBg'
+  'switchTab','animateSelectedTab', 'refreshHome', 'cancelFeedRefresh', 'trackFeed', 'finishPreview', 'changeStory','activeStory','nextStory','prevStory', 'darkNow', 'pc', 'isYellow', 'accentBg', 'onAccent', 'accentInk', 'pageBg'
 ];
 const script = stripTypeScriptTypes(brand + '\nclass Page {\n' + names.map(n => method(index,n)).join('\n') +
   '\n}\nclass Service {\n' + method(service,'awaitLogin') + '\n}\n({ Page, Service, paletteFor, PALETTES })');
@@ -37,7 +37,7 @@ function fixture() {
   const clear = id => jobs.delete(id);
   const api = {};
   const connection = { hasDefaultNetSync:()=>true, getDefaultNetSync:()=>({}), getNetCapabilitiesSync:()=>({}) };
-  const env = runInNewContext(script, { connection,
+  const env = runInNewContext(script, { connection, Curve:{EaseOut:1,EaseInOut:2},
     Date: { now: () => now }, setInterval: add, setTimeout: add, clearInterval: clear, clearTimeout: clear,
     ScrollAlign: { START: 0 }, Edge:{Top:0}, JikeApi: { get: () => api }, toPostUi: raw => raw, http: { RequestMethod: { GET: 'GET' } }
   });
@@ -193,7 +193,7 @@ const webTools = source('util/WebLinks.ets').replaceAll('export ', '');
 const postFactories = index.slice(index.indexOf('function emptyPostUi('),index.indexOf('function copyUserUi('));
 const detailMethods = [
   'postBody','openOriginal','fillAuthorAvatar','browserBack','closeBrowser','onBackPress',
-  'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments',
+  'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments','selectCommentOrder','sortedComments',
   'openSharedLink',
   'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','bookmarkPhotos','isSaved','saveSearches',
   'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
@@ -210,7 +210,7 @@ function detailFixture() {
   const page = Object.assign(new env.Page(), {
     getUIContext: () => ({postFrameCallback() {}, getHostContext: () => ({openLink: u=>calls.push(u)})}),
     sessionEpoch:1, detailReqSeq:2, detailPostId:'post', detail:{type:'ORIGINAL_POST'}, commentsSeq:0,
-    detailComments:[], commentDraft:'  ', commentImage:'', replyTargetId:'', detailLoading:false,
+    detailOrder:'LIKES',detailComments:[], commentDraft:'  ', commentImage:'', replyTargetId:'', detailLoading:false,
     discoverSource:{setItems(){}}, notices:[], discoverPosts:[], discoverSeq:3, searchSeq:0, bookmarks:[], recentSearches:[],
     composePrefs:{ putSync:(k,v)=>writes.set(k,v), deleteSync:k=>writes.delete(k), flush:async()=>{} },
     blurInput() {}, toast() {}, syncFeedPost() {}, supplementSearchTopics() {}, updateSystemBars() {}
@@ -790,4 +790,67 @@ test('profile lookup fills missing avatars only while still viewing the same ori
   await page.fillAuthorAvatar(2,'post','alice');assert.equal(page.detail.avatarUrl,'correct');
   page.detail.avatarUrl='';const task=page.fillAuthorAvatar(2,'post','alice');
   page.detailReqSeq++;await task;assert.equal(page.detail.avatarUrl,'');
+});
+
+test('底栏：只在切换页面时触发三段回弹，关闭动画后不触发',()=>{
+  const {page}=fixture();
+  let runs=0;
+  Object.assign(page,{activeTab:0,discoverLoaded:true,discoverPosts:[],animEnabled:true,
+    getUIContext:()=>({keyframeAnimateTo(_,frames){
+      runs++;
+      assert.deepEqual(Array.from(frames,f=>{f.event();return page.tabPulse}),[1,-0.35,0]);
+    }})});
+  page.switchTab(1);page.switchTab(1);
+  assert.equal(runs,1);
+  page.animEnabled=false;page.feed=[{}];page.storiesLoaded=true;page.switchTab(0);
+  assert.equal(runs,1);
+  assert.equal(page.tabPulse,0);
+});
+
+test('评论：按原始时间和点赞数排序，保留回复、不打乱源数据、无时间排后',()=>{
+  const {page,env}=detailFixture();
+  const old=env.toCommentUi({id:'old',createdAt:'2026-12-10T01:00:00Z',likeCount:10,replies:[{id:'r'}]});
+  const recent=env.toCommentUi({id:'new',createdAt:'2026-12-12T01:00:00Z',likeCount:2});
+  const unknown=env.toCommentUi({id:'?',createdAt:'invalid',likeCount:2});
+  const rows=[unknown,old,recent];
+  assert.equal(page.sortedComments(rows,'TIME').map(c=>c.id).join(','),'new,old,?');
+  assert.equal(page.sortedComments(rows,'LIKES').map(c=>c.id).join(','),'old,new,?');
+  assert.equal(rows[0].id,'?');
+  page.detailComments=rows;
+  page.applyCommentLikeById('old',true);
+  assert.equal(page.detailComments[1].createdMillis,Date.parse('2026-12-10T01:00:00Z'));
+  assert.equal(page.detailComments[1].replies[0].id,'r');
+  page.detailHasMoreComments=false;
+  page.selectCommentOrder('TIME',false);
+  assert.equal(page.detailOrder,'TIME');
+  assert.equal(page.commentsSeq,0);
+});
+
+test('评论：更换排序从首屏加载，忽略上一个顺序的分页回包，继续使用新游标',async()=>{
+  const {page,api}=detailFixture(),pending=Promise.withResolvers(),requests=[];
+  Object.assign(page,{commentCursor:'old',detailHasMoreComments:true,detailComments:[{id:'old'}]});
+  api.getComments=async(id,key,type,order)=>{
+    requests.push([key,order]);
+    if(key==='old')return pending.promise;
+    return {comments:[{id:key || 'recent'}],loadMoreKey:key?null:'next'};
+  };
+  const old=page.loadMoreComments();
+  await page.reloadComments('TIME');
+  pending.resolve({comments:[{id:'stale'}],loadMoreKey:'bad'});
+  await old;
+  await page.loadMoreComments();
+  assert.deepEqual(requests,[['old','LIKES'],[null,'TIME'],['next','TIME']]);
+  assert.equal(page.detailComments.map(c=>c.id).join(','),'recent,next');
+  assert.equal(page.sortingComments,false);
+});
+
+test('评论：切换排序失败时保留旧列表、游标和选中状态',async()=>{
+  const {page,api}=detailFixture();
+  Object.assign(page,{commentCursor:'old',detailHasMoreComments:true,detailComments:[{id:'keep'}]});
+  api.getComments=async()=>{throw Error('offline')};
+  await page.reloadComments('TIME');
+  assert.equal(page.detailOrder,'LIKES');
+  assert.equal(page.commentCursor,'old');
+  assert.equal(page.detailComments[0].id,'keep');
+  assert.equal(page.sortingComments,false);
 });

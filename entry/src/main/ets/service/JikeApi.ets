@@ -688,11 +688,11 @@ export class JikeApi {
   }
 
   // 状态（Story）评论列表：与动态评论不同，走通用 /1.0/comments/list，targetType=STORY
-  async getStoryComments(storyId: string, loadMoreKey: Object | null = null): Promise<CommentPage> {
+  async getStoryComments(storyId: string, loadMoreKey: Object | null = null, order: string = 'LIKES'): Promise<CommentPage> {
     const body: Record<string, Object> = {
       'targetType': 'STORY',
       'targetId': storyId,
-      'order': 'LIKES',
+      'order': order === 'TIME' ? 'TIME' : 'LIKES',
       'limit': 20
     };
     if (loadMoreKey !== null) {
@@ -709,11 +709,12 @@ export class JikeApi {
     return { comments: comments, loadMoreKey: this.extractLoadMoreKey(root) };
   }
 
-  async getComments(postId: string, loadMoreKey: Object | null = null, targetType: string = 'ORIGINAL_POST'): Promise<CommentPage> {
+  async getComments(postId: string, loadMoreKey: Object | null = null, targetType: string = 'ORIGINAL_POST',
+    order: string = 'LIKES'): Promise<CommentPage> {
     const body: Record<string, Object> = {
       'targetType': targetType,
       'targetId': postId,
-      'order': 'LIKES',
+      'order': order === 'TIME' ? 'TIME' : 'LIKES',
       'limit': 20
     };
     if (loadMoreKey !== null) {
