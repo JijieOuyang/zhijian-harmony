@@ -188,14 +188,17 @@ test('story sheet and background pause progression and resume remaining time', (
 });
 
 const normal = source('model/Normalize.ets').split("from '../util/TimeUtil';")[1].replaceAll('export ', '');
+const webTools = source('util/WebLinks.ets').replaceAll('export ', '');
+const postFactories = index.slice(index.indexOf('function emptyPostUi('),index.indexOf('function copyUserUi('));
 const detailMethods = [
+  'postBody','openOriginal','fillAuthorAvatar','browserBack','closeBrowser','onBackPress',
   'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments',
   'openSharedLink',
   'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','isSaved','saveSearches',
   'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
 ];
-const real = stripTypeScriptTypes(normal + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
-  '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, toCommentUi, toNoticeUi, toPostUi })');
+const real = stripTypeScriptTypes(normal + webTools + postFactories + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
+  '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, toCommentUi, toNoticeUi, toPostUi, compactBody, isWebAddress })');
 function detailFixture() {
   const api = {}, frames = [], calls = [], writes = new Map();
   const env = runInNewContext(real, {
@@ -313,7 +316,8 @@ test('link routes encode ids and never dispatch executable or non-web schemes',a
   const {page,calls}=detailFixture();
   assert.equal(page.webAddress({id:'a/b',type:'REPOST'}),'https://web.okjike.com/repost/a%2Fb');
   for(const url of ['file:///tmp','javascript:alert(1)','https://u@example.com','https://example.com/ok'])await page.openWeb(url);
-  assert.deepEqual(calls,['https://example.com/ok']);
+  assert.deepEqual(calls,[]);
+  assert.equal(page.browserAddress,'https://example.com/ok');
 });
 test('account bookmarks persist excerpts only and remove cleanly',async()=>{
   const {page,writes}=detailFixture();
@@ -431,7 +435,7 @@ test('single-image caps apply to portrait, landscape, comment and narrow layouts
     assert.ok(page.singleImgH(ratio,'comment')<=125);
   }
 });
-test('shared pages display source, title, description and preview image with safe fallback',()=>{
+test('metadata retains source and title without requiring the old preview card',()=>{
   const {env}=detailFixture();
   const p=env.toPostUi({content:'word',linkInfo:{title:'example',description:'summary',linkUrl:'https://example.org/page',pictureUrl:'https://example.org/a.jpg'}});
   assert.deepEqual([p.linkSource,p.linkTitle,p.linkImage,p.linkDescription],['example.org','example','https://example.org/a.jpg','summary']);
@@ -610,7 +614,8 @@ test('no web client shortcuts or liker entries remain, shared external links sti
   page.openSharedLink('https://web.okjike.com/topic/abc');
   page.openSharedLink('https://web.okjike.com/');
   page.openSharedLink('https://example.org/path');
-  assert.deepEqual(calls,['abc','https://example.org/path']);
+  assert.deepEqual(calls,['abc']);
+  assert.equal(page.browserAddress,'https://example.org/path');
 });
 test('reselecting profile scrolls back without resetting loaded history or requesting a count',()=>{
   const {page}=profiles();let tops=0;
@@ -709,4 +714,78 @@ test('bookmark search supports author, reposted text, link title and clearing',(
   for (const [q,n] of [['alex',1],['日落',1],['海边',1],['   ',3],['山',0]]) {
     page.bookmarkQuery=q;assert.equal(page.filteredBookmarks().length,n);
   }
+});
+
+test('preview accepts HTTP(S) but excludes files, user credentials and malformed authorities',()=>{
+  const {env,page}=detailFixture();
+  for(const v of ['javascript:alert(1)','file:///data','about:blank','https://u:p@example.org',
+    'https://bad\\host/path','https://example.org:65536','https:// missing','data:text/plain,abc','https:///empty']){
+    assert.equal(env.isWebAddress(v),false,v);page.openWeb(v);
+  }
+  assert.equal(page.browserAddress,undefined);
+  for(const v of ['http://example.org:8080/a','https://example.com/路径?q=1#entry'])assert.equal(env.isWebAddress(v),true);
+});
+test('preview uses history first and closes before the underlying settings screen',()=>{
+  const {page}=detailFixture();
+  page.screen='settings';page.openWeb('https://example.org/');
+  let steps=1;
+  page.browserController={accessBackward:()=>steps>0,backward:()=>steps--};
+  assert.equal(page.onBackPress(),true);
+  assert.equal(steps,0);assert.ok(page.browserAddress);
+  assert.equal(page.onBackPress(),true);
+  assert.equal(page.browserAddress,'');assert.equal(page.browserController,null);assert.equal(page.screen,'settings');
+});
+test('preview can close before web controller attaches or after renderer failure',()=>{
+  const {page}=detailFixture();
+  page.openWeb('https://example.org/');page.browserBack();assert.equal(page.browserAddress,'');
+  page.openWeb('https://example.org/');page.browserController={accessBackward(){throw Error('gone')}};
+  page.browserBack();assert.equal(page.browserAddress,'');
+});
+test('single titled link replaces a repeated address and keeps the source text intact',()=>{
+  const {env,page}=detailFixture();
+  const content='请看 https://example.org/a?q=2 https://example.org/a?q=2';
+  const post=env.toPostUi({content,linkInfo:{title:'原文链接',linkUrl:'https://example.org/a?q=2'}});
+  const body=page.postBody(post,false);
+  assert.equal(body.text,'请看');assert.equal(post.content,content);
+  assert.equal(body.links.length,1);assert.equal(body.links[0].label,'原文链接');
+  assert.equal(body.links[0].address,'https://example.org/a?q=2');
+});
+test('bare links support multiple destinations, queries, punctuation and balanced parentheses',()=>{
+  const {env}=detailFixture();
+  const body=env.compactBody('https://a.org/word_(A)。 https://b.net/?q=1#two，结束');
+  assert.equal(body.links.length,2);assert.equal(body.links[0].address,'https://a.org/word_(A)');
+  assert.equal(body.links[1].label,'b.net');assert.equal(body.links[1].address,'https://b.net/?q=1#two');
+  assert.ok(body.text.endsWith('结束'));
+  assert.equal(env.compactBody('https://a.org/v.mp4','','','https://a.org/v.mp4').links.length,0);
+});
+test('a quoted link belongs to the original author and appears once',()=>{
+  const {env,page}=detailFixture();
+  const p=env.toPostUi({content:'转发',target:{id:'a',content:'https://example.org/',linkInfo:{title:'详情',url:'https://example.org/'}}});
+  assert.equal(page.postBody(p,false).links.length,0);
+  const quote=page.postBody(p,true);assert.equal(quote.links.length,1);
+  assert.equal(quote.links[0].label,'详情');assert.equal(quote.text,'');
+});
+test('repost opens original author and keeps the avatar when the detail omits it',async()=>{
+  const {env,page,api}=detailFixture();
+  const p=env.toPostUi({id:'r',user:{username:'other',profileImageUrl:'wrong'},target:{id:'post',user:{username:'alice',screenName:'Alice',avatarImage:{smallPicUrl:'right'}}}});
+  page.findPostById=()=>null;page.openDetail=(v,scope)=>{page.detail=v;page.detailSourceScope=scope};
+  page.openOriginal(p);assert.equal(page.detail.avatarUrl,'right');assert.equal(page.detail.id,'post');
+  api.getPostDetail=async()=>env.toPostUi({id:'post',user:{username:'alice'}});
+  await page.loadDetail(2,true);
+  assert.equal(page.detail.avatarUrl,'right');assert.equal(page.detail.authorUsername,'alice');
+  assert.equal(page.detail.authorName,'Alice');
+});
+test('fresh author identity overrides stale metadata, never borrows a different avatar',async()=>{
+  const {env,page,api}=detailFixture();
+  page.detail=env.toPostUi({id:'post',user:{username:'old',profileImageUrl:'wrong'}});
+  api.getPostDetail=async()=>env.toPostUi({id:'post',user:{username:'new'}});
+  await page.loadDetail(2,true);assert.equal(page.detail.avatarUrl,'');
+});
+test('profile lookup fills missing avatars only while still viewing the same original',async()=>{
+  const {env,page,api}=detailFixture();
+  page.detail=env.toPostUi({id:'post',user:{username:'alice'}});
+  api.getProfile=async()=>({username:'alice',avatarUrl:'correct'});
+  await page.fillAuthorAvatar(2,'post','alice');assert.equal(page.detail.avatarUrl,'correct');
+  page.detail.avatarUrl='';const task=page.fillAuthorAvatar(2,'post','alice');
+  page.detailReqSeq++;await task;assert.equal(page.detail.avatarUrl,'');
 });

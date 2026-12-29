@@ -1,3 +1,4 @@
+import { firstWebAddress } from '../util/WebLinks';
 import {
   ApiComment,
   ApiImage,
@@ -44,7 +45,7 @@ export function pickImageUrl(image: ApiImage | undefined | null): string {
   if (middle !== '') {
     return middle;
   }
-  return textOr(image.thumbnailUrl);
+  return textOr(image.thumbnailUrl, textOr(image.smallPicUrl));
 }
 
 export function toUserUi(user: ApiUser | undefined | null): UserUi {
@@ -196,6 +197,7 @@ export function toPostUi(post: ApiPost): PostUi {
     }
   }
 
+  const original = toUserUi(post.target?.user);
   let targetAuthorName: string = '';
   let targetContent: string = '';
   const targetImageUrls: string[] = [];
@@ -220,12 +222,13 @@ export function toPostUi(post: ApiPost): PostUi {
     pinned = true;
   }
 
-  const link = post.linkInfo ?? post.target?.linkInfo;
+  const targetLink = post.target?.linkInfo;
+  const targetLinkUrl = webUrl(targetLink?.linkUrl) || webUrl(targetLink?.url);
+  const link = post.linkInfo ?? targetLink;
   const media = post.video ?? post.target?.video;
   const linkTitle = textOr(link?.title).trim();
-  const match = content.match(/https?:\/\/[^\s<>"，。；！、）】]+/i);
   const explicitUrl = webUrl(link?.linkUrl) || webUrl(link?.url);
-  const linkUrl = explicitUrl || (!linkTitle && match ? webUrl(match[0].replace(/[.,;)]+$/, '')) : '');
+  const linkUrl = explicitUrl || firstWebAddress(content);
   const host = (linkUrl.split('/')[2] ?? '').split(/[?#]/)[0];
   const videoUrl = webUrl(media?.playUrl) || webUrl(media?.videoUrl) || webUrl(media?.mediaUrl) ||
     webUrl(media?.mp4Url) || webUrl(media?.url) || webUrl(media?.hlsUrl) ||
@@ -259,7 +262,11 @@ export function toPostUi(post: ApiPost): PostUi {
     hasVideo: !!media || !!videoUrl,
     videoCover: pickImageUrl(media?.image) || webUrl(media?.coverUrl) || (videoUrl ? webUrl(link?.pictureUrl) : ''),
     targetId: textOr(post.target?.id),
-    targetAuthorName: targetAuthorName,
+    targetAuthorName: targetAuthorName || (post.target?.user ? original.screenName : ''),
+    targetAuthorUsername: original.username || original.id,
+    targetAvatarUrl: original.avatarUrl,
+    targetLinkUrl: targetLinkUrl,
+    targetLinkTitle: textOr(targetLink?.title).trim(),
     targetContent: targetContent,
     targetImageUrls: targetImageUrls
   };

@@ -12,11 +12,11 @@
 | --- | --- |
 | 应用名称 | 枝间 |
 | 包名 | `com.jiaxuanrushi.zhijian` |
-| 版本 | `1.4.5` · `1004005` |
+| 版本 | `1.4.6` · `1004006` |
 | 平台 | HarmonyOS NEXT · API 26 |
 | 调试包 | `entry-default-unsigned.hap` |
 
-> **升级说明**　v1.3.x 至 v1.4.4 可直接覆盖安装，包名保持不变。更早的不同包名应用无法自动迁移登录状态和草稿，卸载前请先保留所需内容。
+> **升级说明**　v1.3.x 至 v1.4.5 可直接覆盖安装，包名保持不变。更早的不同包名应用无法自动迁移登录状态和草稿，卸载前请先保留所需内容。
 >
 > **安装说明**　本地构建的未签名调试包用于 API 26 模拟器，Release 可能落后于主分支。真机需要先签名。后续升级请沿用上述包名与相同签名身份。
 
@@ -25,6 +25,13 @@
 > 公开分发或上架应用商店前，请自行确认第三方平台授权、商标、备案与内容合规要求；由此产生的账号、法律风险由使用者自行承担。
 
 ---
+
+## 更新日志 · v1.4.6
+
+- 「我 → 设置」改用系统返回按钮。「关于」新增 [GitHub 项目地址](https://github.com/jiaxuanrushi/zhijian-harmony)，长按可复制。
+- 从转发进入原动态时先展示原作者头像，详情缺少头像时保留已有资料，必要时再查询原作者主页。
+- 动态中的网页卡片收为蓝色超链接，优先显示标题，缺少标题时显示域名。外部网页在应用内预览，支持返回、关闭、刷新、复制链接和在外部浏览器打开。
+- GitHub 私有仓库需要有访问权限的账号。内置预览使用独立的临时会话，未登录时可从右上角菜单转到已登录的浏览器。
 
 ## 更新日志 · v1.4.5
 
@@ -229,7 +236,9 @@ zhijian-harmony/
         │   ├── service/JikeApi.ets  # HTTP 客户端：扫码登录、token 刷新、全部接口
         │   ├── util/TimeUtil.ets    # 相对时间显示
         │   ├── pages/Brand.ets      # 主题配色与加载插画
-        │   ├── pages/Index.ets      # 全部界面：登录/关注/发现/话题/通知/我/详情/发动态/设置/图片预览
+        │   ├── pages/Index.ets      # 主要界面：登录/关注/发现/话题/通知/我/详情/发动态/设置/图片预览
+        │   ├── pages/WebPreview.ets # 应用内网页预览
+        │   ├── util/WebLinks.ets    # 网页地址校验与动态链接展示
         │   └── pages/Preview.ets    # 早期演示数据预览页（不联网，给 Previewer 用；最新功能以 Index.ets 为准）
         └── resources/
             └── base/profile/main_pages.json
@@ -237,7 +246,7 @@ zhijian-harmony/
 
 ## 五、编译、签名与预览
 
-> v1.4.5 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
+> v1.4.6 已使用 DevEco Studio 自带的 Hvigor 构建，并通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
 
 ### 1. 编译
 

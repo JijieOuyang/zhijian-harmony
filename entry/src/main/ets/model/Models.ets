@@ -193,6 +193,10 @@ export interface PostUi {
   videoCover?: string;
   targetId?: string;
   targetAuthorName: string;
+  targetAuthorUsername?: string;
+  targetAvatarUrl?: string;
+  targetLinkUrl?: string;
+  targetLinkTitle?: string;
   targetContent: string;
   targetImageUrls: string[];
 }

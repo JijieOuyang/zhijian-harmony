@@ -7,6 +7,9 @@ import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { connection, http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { webview } from '@kit.ArkWeb';
+import { WebPreview } from './WebPreview';
+import { CompactBody, WebLink, compactBody, isWebAddress, PROJECT_ADDRESS } from '../util/WebLinks';
 import { JikeApi } from '../service/JikeApi';
 import { toPostUi } from '../model/Normalize';
 import { CommentUi, FeedPage, NoticeUi, PostUi, StoryGroupUi, StoryUi, TopicUi, UserUi, VisitorRecordUi } from '../model/Models';
@@ -108,6 +111,10 @@ function copyPost(p: PostUi): PostUi {
     videoUrl: p.videoUrl,
     linkUrl: p.linkUrl,
     targetAuthorName: p.targetAuthorName,
+    targetAuthorUsername: p.targetAuthorUsername,
+    targetAvatarUrl: p.targetAvatarUrl,
+    targetLinkUrl: p.targetLinkUrl,
+    targetLinkTitle: p.targetLinkTitle,
     targetContent: p.targetContent,
     hasVideo: p.hasVideo,
     videoCover: p.videoCover,
@@ -302,6 +309,8 @@ struct Index {
   private commentAnchor: number = 0;
   private jumpRequested: boolean = false;
   private previewExitTimer: number = -1;
+  @State browserAddress: string = '';
+  private browserController: webview.WebviewController | null = null;
   @State videoOpen: boolean = false;
   @State videoSource: string = '';
   @State videoCover: string = '';
@@ -725,6 +734,10 @@ struct Index {
 
   // 系统返回键/手势：优先关闭预览层，再按页面层级回退，而不是直接退出到桌面
   onBackPress(): boolean {
+    if (this.browserAddress) {
+      this.browserBack();
+      return true;
+    }
     if (this.videoOpen) {
       this.closeVideo();
       return true;
@@ -1389,6 +1402,7 @@ struct Index {
     this.accountKey = '';
     this.preferencesReady = null;
     this.composePrefs = null;
+    this.closeBrowser();
     this.closeVideo();
     this.commentImage = '';
     this.seenDiscover = false;
@@ -2052,8 +2066,8 @@ struct Index {
       return;
     }
     this.blurInput();
-    this.detailSourceScope = scope;
     this.rememberLayer('detail');
+    this.detailSourceScope = scope;
 
     this.detailReqSeq = this.detailReqSeq + 1;
     this.commentImage = '';
@@ -2088,6 +2102,40 @@ struct Index {
     this.loadDetail(this.detailReqSeq);
   }
 
+  private openOriginal(source: PostUi): void {
+    const id = source.targetId;
+    if (!id || id === source.id) { return; }
+    const known = this.findPostById(id);
+    const original = known ? copyPost(known) : emptyPostUi();
+    original.id = id;
+    if (!original.authorUsername || !source.targetAuthorUsername ||
+      original.authorUsername === source.targetAuthorUsername) {
+      original.authorUsername = original.authorUsername || source.targetAuthorUsername || '';
+      original.authorName = original.authorName || source.targetAuthorName;
+      original.avatarUrl = original.avatarUrl || source.targetAvatarUrl || '';
+    }
+    if (!known) {
+      original.content = source.targetContent;
+      original.imageUrls = source.targetImageUrls.slice();
+      original.linkTitle = source.targetLinkTitle || '';
+      original.linkUrl = source.targetLinkUrl || '';
+    }
+    this.openDetail(original, 'original');
+  }
+
+  private async fillAuthorAvatar(seq: number, id: string, username: string): Promise<void> {
+    if (!username) { return; }
+    try {
+      const user = await JikeApi.get().getProfile(username);
+      if (seq !== this.detailReqSeq || this.detail.id !== id || this.detail.authorUsername !== username ||
+        this.detail.avatarUrl || !user.avatarUrl || (user.username !== username && user.id !== username)) { return; }
+      const updated = copyPost(this.detail);
+      updated.avatarUrl = user.avatarUrl;
+      if (!updated.authorName || updated.authorName === '即友') { updated.authorName = user.screenName; }
+      this.detail = updated;
+    } catch (_) {}
+  }
+
   // 从通知等只有动态 id 的入口进入详情
   private openDetailById(id: string, toComments: boolean = false): void {
     if (id === '') {
@@ -2114,11 +2162,22 @@ struct Index {
         if (seq !== this.detailReqSeq) { return; }
         if (fresh.id !== id) { throw new Error('动态不可用'); }
         this.detailUnavailable = false;
+        const previous = this.detail;
+        if (!fresh.authorUsername || !previous.authorUsername || fresh.authorUsername === previous.authorUsername) {
+          fresh.authorUsername = fresh.authorUsername || previous.authorUsername;
+          fresh.avatarUrl = fresh.avatarUrl || previous.avatarUrl;
+          if (!fresh.authorName || fresh.authorName === '即友' || fresh.authorName === fresh.authorUsername) {
+            fresh.authorName = previous.authorName || fresh.authorName;
+          }
+        }
         this.detail = fresh;
         this.syncFeedPost(fresh);
       } catch (err) {
         if (seq === this.detailReqSeq) { this.detailUnavailable = true; }
       }
+    }
+    if (seq === this.detailReqSeq && this.detailSourceScope === 'original' && !this.detail.avatarUrl) {
+      this.fillAuthorAvatar(seq, id, this.detail.authorUsername);
     }
     await comments;
     if (seq !== this.detailReqSeq) { return; }
@@ -4379,7 +4438,19 @@ struct Index {
         Stack() { this.ImageViewer() }.width('100%').height('100%')
           .padding({ top: this.statusInset, bottom: this.gestureInset }).backgroundColor('#000000').zIndex(46)
       }
-      if (this.offline && !this.storyOpen && !this.previewOpen && !this.videoOpen &&
+      if (this.browserAddress) {
+        Stack() {
+          WebPreview({
+            initial: this.browserAddress, dark: this.darkNow(),
+            onBack: () => { this.browserBack(); },
+            onClose: () => { this.closeBrowser(); },
+            onCopy: (address: string) => { this.copyText(address); },
+            onReady: (controller: webview.WebviewController) => { this.browserController = controller; }
+          })
+        }.width('100%').height('100%').backgroundColor(this.pageBg())
+          .padding({ top: this.statusInset, bottom: this.gestureInset }).zIndex(55)
+      }
+      if (this.offline && !this.browserAddress && !this.storyOpen && !this.previewOpen && !this.videoOpen &&
         !this.storyComposeOpen && !this.repostOpen && !this.emptyOfflineTab()) {
         Stack({ alignContent: Alignment.Bottom }) {
           Row({ space: 12 }) {
@@ -5329,14 +5400,25 @@ struct Index {
     }
     this.openWeb(address);
   }
-  private async openWeb(address: string): Promise<void> {
-    if (!/^https?:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/i.test(address)) {
-      this.toast('链接无效'); return;
-    }
+  private openWeb(address: string): void {
+    if (!isWebAddress(address)) { this.toast('链接无效'); return; }
+    this.blurInput();
+    this.browserAddress = address;
+  }
+
+  private browserBack(): void {
     try {
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      await ctx.openLink(address, { appLinkingOnly: false });
-    } catch (_) { this.toast('无法打开网页，可尝试复制链接'); }
+      if (this.browserController && this.browserController.accessBackward()) {
+        this.browserController.backward();
+        return;
+      }
+    } catch (_) {}
+    this.closeBrowser();
+  }
+
+  private closeBrowser(): void {
+    this.browserAddress = '';
+    this.browserController = null;
   }
 
   private clearVideoTimer(): void {
@@ -5419,7 +5501,7 @@ struct Index {
   }
 
   @Builder
-  LinkCard(item: PostUi) {
+  VideoCard(item: PostUi) {
     if (item.hasVideo) {
       Stack({ alignContent: Alignment.Center }) {
         if (item.videoCover) {
@@ -5431,31 +5513,36 @@ struct Index {
         .clip(true).borderRadius(12).backgroundColor('#202425')
         .onClick(() => { this.previewVideo(item); })
     }
-    if (item.linkTitle || (item.linkUrl && item.linkUrl !== item.videoUrl)) {
-      Row({ space: 10 }) {
-        if (item.linkImage) {
-          Image(item.linkImage).width(64).height(64).objectFit(ImageFit.Cover).borderRadius(9)
-        } else {
-          Stack() {
-            Text('↗').fontSize(25).fontWeight(FontWeight.Medium).fontColor(this.accentInk())
-          }.width(48).height(48).backgroundColor(this.accentSoftBg()).borderRadius(10)
-        }
-        Column({ space: 4 }) {
-          Text(item.linkTitle || item.linkUrl).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .fontWeight(FontWeight.Medium).fontSize(14).lineHeight(19).fontColor(this.tc('#111111'))
-          if (item.linkDescription && item.linkDescription !== item.linkTitle) {
-            Text(item.linkDescription).fontSize(12).fontColor(this.tc('#666666'))
-              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          Text(item.linkSource ? '链接  ·  ' + item.linkSource : '链接')
-            .fontSize(11).fontColor(this.accentInk()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.tc('#888888')])
-      }.width('100%').padding(10).margin({ top: 10 }).borderRadius(12)
-        .backgroundColor(this.pc('#F4F6F6', '#292D2E'))
-        .onClick(() => { this.openSharedLink(item.linkUrl); })
-        .bindContextMenu(this.LinkOptions(item.linkUrl || this.webAddress(item)), ResponseType.LongPress)
+  }
+
+  private linkBlue(): string {
+    return this.pc('#1261C6', '#80B6FF');
+  }
+
+  private postBody(item: PostUi, quoted: boolean): CompactBody {
+    if (quoted) {
+      return compactBody(item.targetContent, item.targetLinkUrl, item.targetLinkTitle, item.videoUrl);
     }
+    const shared = item.targetLinkUrl && item.targetLinkUrl === item.linkUrl;
+    return compactBody(item.content, shared ? '' : item.linkUrl, shared ? '' : item.linkTitle, item.videoUrl);
+  }
+
+  @Builder
+  CompactText(body: CompactBody, quoted: boolean, expanded: boolean) {
+    if (body.text) {
+      Text(body.text).fontSize(quoted ? (expanded ? 14 : 13) : 16)
+        .lineHeight(quoted ? 21 : 24).margin({ top: quoted ? 4 : 8 }).width('100%')
+        .maxLines(expanded ? 10000 : (quoted ? 4 : 10)).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontColor(this.tc(quoted && !expanded ? '#555555' : '#111111'))
+        .copyOption(expanded ? CopyOptions.LocalDevice : CopyOptions.None)
+    }
+    ForEach(body.links, (link: WebLink) => {
+      Text(link.label).fontSize(quoted ? 14 : 15).lineHeight(22).fontWeight(FontWeight.Medium)
+        .fontColor(this.linkBlue()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%').padding({ top: 6, bottom: 4 }).accessibilityText('链接 ' + link.label)
+        .onClick(() => { this.openSharedLink(link.address); })
+        .bindContextMenu(this.LinkOptions(link.address), ResponseType.LongPress)
+    }, (link: WebLink) => link.address + '_' + link.label)
   }
 
   @Builder
@@ -5545,12 +5632,7 @@ struct Index {
       }
       .width('100%')
 
-      if (item.content !== '' && item.content.trim() !== item.linkUrl) {
-        Text(item.content)
-          .fontSize(16).lineHeight(24).margin({ top: 8 }).width('100%')
-          .maxLines(10).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontColor(this.tc('#111111'))
-      }
+      this.CompactText(this.postBody(item, false), false, false)
 
       if (item.imageUrls.length > 0) {
         this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope, item.thumbnailUrls ?? [])
@@ -5561,21 +5643,17 @@ struct Index {
           if (item.targetAuthorName !== '') {
             Text('转发自 ' + item.targetAuthorName).fontSize(12).fontColor(this.tc('#888888'))
           }
-          if (item.targetContent !== '') {
-            Text(item.targetContent)
-              .fontSize(13).lineHeight(20).fontColor(this.tc('#555555')).margin({ top: 4 }).width('100%')
-              .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
+          this.CompactText(this.postBody(item, true), true, false)
           if (item.targetId) {
             Text('查看原动态').fontSize(13).fontColor(this.accentInk()).padding({ top: 6, bottom: 4 })
-              .onClick(() => { this.openDetailById(item.targetId ?? ''); })
+              .onClick(() => { this.openOriginal(item); })
           }
         }
         .width('100%').padding(10).margin({ top: 8 }).backgroundColor(this.pc('#F4F4F6', '#2C2C2E')).borderRadius(8)
         .alignItems(HorizontalAlign.Start)
       }
 
-      this.LinkCard(item)
+      this.VideoCard(item)
 
       Row() {
         Row({ space: 6 }) {
@@ -5671,7 +5749,10 @@ struct Index {
             Column() {
               Row() {
                 Stack() {
-                  this.UserAvatar(this.detail.avatarUrl, this.detail.authorName, 40)
+                  // 原帖和作者资料可能晚于首帧返回，按作者数据更新头像。
+                  ForEach([this.detail], (author: PostUi) => {
+                    this.UserAvatar(author.avatarUrl, author.authorName, 40)
+                  }, (author: PostUi) => JSON.stringify([author.id, author.authorName, author.avatarUrl]))
                 }
                 .onClick(() => {
                   this.openUser(this.detail.authorUsername, this.detail.authorName);
@@ -5724,26 +5805,23 @@ struct Index {
                     this.loadDetail(this.detailReqSeq, this.detailComments.length > 0);
                   })
               }
-              if (this.detail.content !== '' && this.detail.content.trim() !== this.detail.linkUrl) {
-                Text(this.detail.content).fontSize(16).lineHeight(24).margin({ top: 12 }).width('100%')
-                  .fontColor(this.tc('#111111'))
-                  .copyOption(CopyOptions.LocalDevice)
-              }
-
-              this.LinkCard(this.detail)
-              if (this.detail.imageUrls.length > 0) {
-                this.ImageGrid(this.detail.imageUrls, this.detail.imageAspects, 'detail_' + this.detail.id, 'detail', this.detail.thumbnailUrls ?? [])
-              }
+              ForEach([this.detail], (post: PostUi) => {
+                this.CompactText(this.postBody(post, false), false, true)
+                this.VideoCard(post)
+                if (post.imageUrls.length > 0) {
+                  this.ImageGrid(post.imageUrls, post.imageAspects, 'detail_' + post.id, 'detail', post.thumbnailUrls ?? [])
+                }
+              }, (post: PostUi) => JSON.stringify([post.id, post.content, post.linkTitle, post.linkUrl,
+                post.targetLinkUrl, post.hasVideo, post.videoUrl, post.videoCover, post.imageUrls, post.thumbnailUrls, post.imageAspects]))
 
               if (this.detail.targetId || this.detail.targetImageUrls.length > 0 || this.detail.targetContent !== '' || this.detail.targetAuthorName !== '') {
                 Column() {
                   if (this.detail.targetAuthorName !== '') {
                     Text('转发自 ' + this.detail.targetAuthorName).fontSize(12).fontColor(this.tc('#888888'))
                   }
-                  if (this.detail.targetContent !== '') {
-                    Text(this.detail.targetContent).fontSize(14).lineHeight(21).margin({ top: 6 }).width('100%')
-                      .fontColor(this.tc('#111111'))
-                  }
+                  ForEach([this.postBody(this.detail, true)], (body: CompactBody) => {
+                    this.CompactText(body, true, true)
+                  }, (body: CompactBody) => JSON.stringify(body))
                   if (this.detail.targetImageUrls.length > 0) {
                     Flex({ wrap: FlexWrap.Wrap }) {
                       ForEach(this.detail.targetImageUrls, (url: string, index: number) => {
@@ -5773,7 +5851,7 @@ struct Index {
                   }
                   if (this.detail.targetId && this.detail.targetId !== this.detail.id) {
                     Text('查看原动态').fontSize(14).fontColor(this.accentInk()).padding(6)
-                      .onClick(() => { this.openDetailById(this.detail.targetId ?? ''); })
+                      .onClick(() => { this.openOriginal(this.detail); })
                   }
                 }
                 .width('100%').padding(12).margin({ top: 10 }).backgroundColor(this.pc('#F1F1F3', '#2C2C2E')).borderRadius(8)
@@ -5866,8 +5944,7 @@ struct Index {
                       }
                       .width('100%')
                       if (c.content !== '') {
-                        Text(c.content).fontSize(14).margin({ top: 4 }).width('100%')
-                          .fontColor(this.tc('#111111')).copyOption(CopyOptions.LocalDevice)
+                        this.CompactText(compactBody(c.content), true, true)
                       }
                       if (c.imageUrls.length > 0) {
                         this.ImageGrid(c.imageUrls, [], c.id, 'comment')
@@ -7668,9 +7745,7 @@ struct Index {
                     }
                     .width('100%')
                     if (n.text !== '') {
-                      Text(n.text)
-                        .fontSize(13).fontColor(this.tc('#444444')).margin({ top: 4 }).width('100%')
-                      .copyOption(CopyOptions.LocalDevice)
+                      this.CompactText(compactBody(n.text), true, true)
                     }
                     if (n.targetId !== '' || n.targetText !== '' || n.targetImageUrl !== '') {
                       // 点赞 / 评论 / 提到等消息下方：相关动态的缩略图 + 部分文字预览
@@ -7781,14 +7856,16 @@ struct Index {
   SettingsView() {
     Column() {
       Row() {
-        Text('← 返回').fontSize(15).fontColor(this.accentInk()).onClick(() => {
-          this.handleScreenBack();
-        })
-        Text('设置').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ left: 12 })
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(21).fontWeight(FontWeight.Medium)
+            .fontColor([this.tc('#111111')])
+        }.width(42).height(42).backgroundColor(Color.Transparent).accessibilityText('返回')
+          .onClick(() => { this.handleScreenBack(); })
+        Text('设置').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).margin({ left: 2 })
         Blank()
       }
       .width('92%')
-      .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+      .padding({ left: 3, right: 12, top: 2, bottom: 2 })
       .margin({ top: 10, bottom: 6 })
       .borderRadius(24)
       .backgroundColor(this.hasGlass ? Color.Transparent : this.panelBg())
@@ -7958,6 +8035,11 @@ struct Index {
                 Text('在枝间，听见彼此。').fontSize(12).fontColor(this.accentInk())
               }.alignItems(HorizontalAlign.Start)
             }.width('100%').margin({ top: 12 })
+            Text('GitHub · jiaxuanrushi/zhijian-harmony')
+              .fontSize(14).fontColor(this.linkBlue()).width('100%').padding({ top: 12, bottom: 6 })
+              .accessibilityText('GitHub 项目地址 ' + PROJECT_ADDRESS)
+              .onClick(() => { this.openWeb(PROJECT_ADDRESS); })
+              .bindContextMenu(this.LinkOptions(PROJECT_ADDRESS), ResponseType.LongPress)
             Text('独立开发的 HarmonyOS 客户端，与即刻官方无关。仅供学习研究，服务接口变更可能影响使用。')
               .fontSize(12).lineHeight(19).fontColor(this.tc('#666666')).width('100%').margin({ top: 10 })
           }
