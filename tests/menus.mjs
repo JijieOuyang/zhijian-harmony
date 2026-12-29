@@ -18,13 +18,14 @@ const names = [
   'closeUserList','closeUser','closeDetail','closeTopic','closeTopLayer','handleScreenBack','onBackPress',
   'dismissTopicPicker','openTopicPicker','searchComposeTopics','selectComposeTopic','clearComposeTopic',
   'saveComposeDraft','clearComposeDraft','rememberRecentTopic','submitPost','pickComposeImages','removeComposeImage',
-  'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','isSaved','filteredBookmarks',
+  'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','bookmarkPhotos','fillSavedPhotos','setStoryAuthor','switchStoryGroup','isSaved','filteredBookmarks',
   'initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','applyGlass','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
   'commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
   'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
 ];
-const code=stripTypeScriptTypes('class Page {\n'+names.map(method).join('\n')+'\n}\nPage');
+const webTools=readFileSync(new URL('../entry/src/main/ets/util/WebLinks.ets',import.meta.url),'utf8').replaceAll('export ','');
+const code=stripTypeScriptTypes(webTools+'\nclass Page {\n'+names.map(method).join('\n')+'\n}\nPage');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture() {
   const api={}, timers=[], messages=[], values=new Map(), settings={}, animations=[];
@@ -52,7 +53,7 @@ function fixture() {
     discoverSource:{setItems(){}},refreshUnread(){},accountKey:'one',composePrefs:storage,
     preferencesReady:Promise.resolve(),draftWrites:Promise.resolve(true),recentTopics:[],recentSearches:[],bookmarks:[],
     composeText:'',composeTopicId:'',composeTopicName:'',composeImages:[],composeTopicResults:[],
-    postLikeBusyIds:new Set(),commentLikeBusyIds:new Set(),previewSequence:1,storyCommentsSeq:0,storyCommentCursors:new Set(),
+    postLikeBusyIds:new Set(),commentLikeBusyIds:new Set(),previewSequence:1,storyCommentsSeq:0,storyCommentCursors:new Set(),fetchingSaved:new Set(),
     accentInk:()=>"",loadVisitorHistory(){},recordProfileVisitor(){},blurInput(){},resetBar(){},resetFeedHeader(){},
     updateSystemBars(){},initGlass(){},toast:v=>messages.push(v),persistSetting:(k,v)=>settings[k]=v,
     getUIContext:()=>({getHostContext:()=>({}),animateTo:(o,f)=>{f();animations.push(o.onFinish)},
@@ -671,4 +672,74 @@ test('页面结构：四宫格入口已移除，选圈遮罩在根窗口层，�
   assert.match(root,/composeTopicPickerOpen/);assert.match(root,/bottom: 16 \+ this\.gestureInset/);
   assert.doesNotMatch(method('ComposeView'),/composeTopicPickerOpen/);
   assert.match(method('MeSections'),/TabContent.*我的动态[\s\S]*TabContent.*相册[\s\S]*TabContent.*收藏/);
+});
+
+test('状态：同为首张时切换作者、缺图占位、重复点击与空组',()=>{
+  const {page}=fixture();
+  let restarts=0;
+  Object.assign(page,{storyOpen:true,storyViewerUserId:'a',storyViewerAvatar:'photoA',storyIndex:0,
+    storyProgress:0.7,storySheetMode:'comments',storyComments:[{}],restartStoryTimer(){restarts++}});
+  const second={userId:'b',authorName:'乙',avatarUrl:'photoB',stories:[{id:'2'}]};
+  page.switchStoryGroup(second);
+  assert.equal(page.storyViewerAvatar,'photoB');
+  assert.equal(page.storyViewerName,'乙');
+  assert.equal(page.storyViewerStories[0].id,'2');
+  assert.equal(page.storyProgress,0);
+  assert.equal(page.storyComments.length,0);
+  page.switchStoryGroup(second);
+  page.switchStoryGroup({userId:'c',stories:[]});
+  assert.equal(restarts,1);
+  page.switchStoryGroup({userId:'a',stories:[{id:'1'}]});
+  assert.equal(page.storyViewerAvatar,'');
+  assert.equal(page.storyViewerName,'即友');
+  assert.match(method('StoryViewer'),/JSON\.stringify\(\[this\.storyViewerUserId, this\.storyViewerName, url\]\)/);
+});
+
+test('收藏：缩略图优先，转发补图，去重限三张，重启后仍可见',async()=>{
+  const {page,values}=fixture();
+  const root='https://img.example.org/';
+  await page.toggleBookmark({id:'p',type:'REPOST',authorName:'A',imageUrls:[root+'full',root+'2'],
+    thumbnailUrls:[root+'small',''],targetThumbnailUrls:[root+'2',root+'3',root+'4']});
+  page.bookmarks=[];
+  values.get('bookmarks_v1').push(JSON.stringify(['old','ORIGINAL_POST','A','照片','','']));
+  await page.initComposeState('one',1);
+  assert.deepEqual(Array.from(page.bookmarks[0].savedPreviewUrls),['small','2','3'].map(n=>root+n));
+  assert.equal(page.bookmarks[1].savedPreviewUrls,undefined);
+  assert.equal(page.bookmarkPhotos({imageUrls:['file:///photo','javascript:test',root+'a'.repeat(1040)]}).length,0);
+});
+test('收藏：旧记录按需补图，不重复请求，不把已删除的记录加回来',async()=>{
+  const {page,api}=fixture(),wait=Promise.withResolvers();
+  const old={id:'p',type:'ORIGINAL_POST'};
+  let count=0;
+  page.findPostById=()=>null;
+  page.bookmarks=[old];
+  api.getPostDetail=()=>{count++;return wait.promise};
+  const loading=page.fillSavedPhotos(old);
+  await page.fillSavedPhotos(old);
+  page.bookmarks=[];
+  wait.resolve({id:'p',imageUrls:['https://example.com/a']});
+  await loading;
+  assert.equal(page.bookmarks.length,0);
+  assert.equal(count,1);
+  page.bookmarks=[old];
+  await page.fillSavedPhotos(old);
+  assert.equal(page.bookmarks[0].savedPreviewUrls[0],'https://example.com/a');
+});
+test('搜索：圆形入口与目标页共用转场，重复点按不叠层，动效可关',()=>{
+  for(const enabled of [false,true]){
+    const {page,animations}=fixture();
+    Object.assign(page,{activeTab:1,animEnabled:enabled,pushStack(layer){this.screen=layer;this.screenStack.push(layer)}});
+    page.openSearch();page.openSearch();
+    assert.equal(page.screenStack.length,2);
+    page.closeSearch();page.closeSearch();
+    assert.equal(page.screen,'main');
+    assert.equal(animations.length,enabled?2:0);
+  }
+  assert.equal(src.match(/geometryTransition\('discover_search'\)/g).length,2);
+  assert.match(method('DiscoverSearchButton'),/ButtonType.Circle[\s\S]*magnifyingglass[\s\S]*systemMaterial/);
+});
+test('转发：卡片及引用区空白进入原动态，蓝色链接不占整行，评论仍打开转发',()=>{
+  assert.match(method('PostCard'),/item\.targetId !== item\.id[\s\S]*this\.openOriginal\(item\)/);
+  assert.match(method('CompactText'),/constraintSize\(\{ maxWidth: '100%' \}\)[\s\S]*openSharedLink/);
+  assert.match(method('InteractionBar'),/this\.openDetail\(item, scope, true\)/);
 });

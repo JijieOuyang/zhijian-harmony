@@ -32,7 +32,8 @@ const script = stripTypeScriptTypes(brand + '\nclass Page {\n' + names.map(n => 
 function fixture() {
   let now = 0, id = 0;
   const jobs = new Map();
-  const add = fn => { jobs.set(++id,fn); return id; };
+  const delays = new Map();
+  const add = (fn,ms) => { jobs.set(++id,fn); delays.set(id,ms); return id; };
   const clear = id => jobs.delete(id);
   const api = {};
   const connection = { hasDefaultNetSync:()=>true, getDefaultNetSync:()=>({}), getNetCapabilitiesSync:()=>({}) };
@@ -50,7 +51,7 @@ function fixture() {
     storyOpen: false, activeStory: () => ({ id: 'story' }), markActiveStoryRead() {},
     refreshDelay: -1, resetFeedHeader() {}, updateSystemBars() {}
   });
-  return { env, page, api, jobs, connection, advance(ms) { now += ms; for (const f of [...jobs.values()]) f(); } };
+  return { env, page, api, jobs, delays, connection, advance(ms) { now += ms; for (const f of [...jobs.values()]) f(); } };
 }
 
 test('both themes and fallback from retired colors', () => {
@@ -194,7 +195,7 @@ const detailMethods = [
   'postBody','openOriginal','fillAuthorAvatar','browserBack','closeBrowser','onBackPress',
   'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments',
   'openSharedLink',
-  'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','isSaved','saveSearches',
+  'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','bookmarkPhotos','isSaved','saveSearches',
   'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
 ];
 const real = stripTypeScriptTypes(normal + webTools + postFactories + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
@@ -593,12 +594,13 @@ test('story header stays hidden when scrolling back up until the list returns to
   page.trackFeed(-100); assert.equal(page.headerCollapsed,true);
 });
 test('all four tabs delay reveal, cancel it on the next fling and reset on hide',()=>{
-  const {page,jobs}=fixture();
+  const {page,jobs,delays}=fixture();
   Object.assign(page,{screen:'main',autoHideBar:true,barHidden:false,activeTab:0});
   for(let tab=0;tab<4;tab++){
     page.activeTab=tab;page.barScrolling(tab,true);assert.equal(page.barHidden,true);
     page.barScrolling((tab+1)%4,false);assert.equal(page.barHidden,true);
     page.barScrolling(tab,false);assert.equal(page.barHidden,true);
+    assert.equal(delays.get(page.barTimer),600);
     assert.equal(jobs.size,1);page.barScrolling(tab,true);assert.equal(jobs.size,0);
     page.barScrolling(tab,false);const fn=jobs.get(page.barTimer);jobs.delete(page.barTimer);fn();
     assert.equal(page.barHidden,false);

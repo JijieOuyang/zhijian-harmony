@@ -201,6 +201,7 @@ export function toPostUi(post: ApiPost): PostUi {
   let targetAuthorName: string = '';
   let targetContent: string = '';
   const targetImageUrls: string[] = [];
+  const targetThumbnailUrls: string[] = [];
   if (post.target !== undefined && post.target !== null) {
     const target: ApiPost = post.target;
     if (target.user !== undefined && target.user !== null) {
@@ -212,6 +213,7 @@ export function toPostUi(post: ApiPost): PostUi {
         const url: string = pickImageUrl(pic);
         if (url !== '') {
           targetImageUrls.push(url);
+          targetThumbnailUrls.push(webUrl(pic.smallPicUrl) || webUrl(pic.thumbnailUrl) || webUrl(pic.middlePicUrl) || url);
         }
       }
     }
@@ -268,6 +270,7 @@ export function toPostUi(post: ApiPost): PostUi {
     targetLinkUrl: targetLinkUrl,
     targetLinkTitle: textOr(targetLink?.title).trim(),
     targetContent: targetContent,
+    targetThumbnailUrls: targetThumbnailUrls,
     targetImageUrls: targetImageUrls
   };
 }

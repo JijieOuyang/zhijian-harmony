@@ -125,6 +125,8 @@ function copyPost(p: PostUi): PostUi {
     hasVideo: p.hasVideo,
     videoCover: p.videoCover,
     targetId: p.targetId,
+    targetThumbnailUrls: p.targetThumbnailUrls,
+    savedPreviewUrls: p.savedPreviewUrls,
     targetImageUrls: p.targetImageUrls
   };
 }
@@ -332,6 +334,7 @@ struct Index {
   @State bookmarks: PostUi[] = [];
   @State meSection: number = 0;
   private bookmarkWriting: boolean = false;
+  private fetchingSaved: Set<string> = new Set();
   @State searchCategory: number = 0;
   private resultScroller: Scroller = new Scroller();
 
@@ -404,6 +407,7 @@ struct Index {
 
   // 搜索
   @State keyword: string = '';
+  @State searchPressed: boolean = false;
   @State searchPosts: PostUi[] = [];
   @State searchUsers: UserUi[] = [];
   @State searchTopics: TopicUi[] = [];
@@ -979,7 +983,7 @@ struct Index {
         if (!this.barMoving && this.activeTab === tab && this.screen === 'main') {
           this.barHidden = false;
         }
-      }, 900);
+      }, 600);
     }
   }
   private resetSettings(): void {
@@ -1400,6 +1404,7 @@ struct Index {
     this.composeText = '';
     this.recentSearches = [];
     this.bookmarks = [];
+    this.fetchingSaved.clear();
     this.meSection = 0;
     this.bookmarkWriting = false;
     this.composeTopicId = '';
@@ -1641,16 +1646,7 @@ struct Index {
     this.storyCommentsError = '';
     this.storyCommentsLoading = false;
     this.storyLikeBusy = false;
-    this.storyViewerUserId = group.userId;
-    this.storyViewerName = group.authorName === '' ? '即友' : group.authorName;
-    this.storyViewerAvatar = group.avatarUrl;
-    const list: StoryUi[] = [];
-    for (const item of group.stories) {
-      list.push(item);
-    }
-    this.storyViewerStories = list;
-    this.storyIndex = 0;
-    this.storyProgress = 0;
+    this.setStoryAuthor(group);
     const reveal = (): void => {
       this.storyOpen = true;
       this.updateSystemBars();
@@ -1740,6 +1736,15 @@ struct Index {
     this.storyGroups = this.replaceStoryInGroups(this.storyGroups, updated);
   }
 
+  private setStoryAuthor(group: StoryGroupUi): void {
+    this.storyViewerUserId = group.userId;
+    this.storyViewerName = group.authorName || '即友';
+    this.storyViewerAvatar = group.avatarUrl || '';
+    this.storyViewerStories = group.stories.slice();
+    this.storyIndex = 0;
+    this.storyProgress = 0;
+  }
+
   private switchStoryGroup(group: StoryGroupUi): void {
     if (!this.storyOpen || group.stories.length === 0) {
       return;
@@ -1747,16 +1752,9 @@ struct Index {
     if (group.userId === this.storyViewerUserId) {
       return;
     }
-    this.storyViewerUserId = group.userId;
-    this.storyViewerName = group.authorName === '' ? '即友' : group.authorName;
-    this.storyViewerAvatar = group.avatarUrl;
-    const list: StoryUi[] = [];
-    for (const item of group.stories) {
-      list.push(item);
-    }
-    this.storyViewerStories = list;
-    this.storyIndex = 0;
-    this.storyProgress = 0;
+    this.storyCommentsSeq++;
+    this.storyCommentCursors.clear();
+    this.setStoryAuthor(group);
     this.storySheetMode = '';
     this.storyComments = [];
     this.storyCommentsError = '';
@@ -3411,7 +3409,7 @@ struct Index {
         for (const value of saved as string[]) {
           try {
             const row = JSON.parse(value) as string[];
-            if (Array.isArray(row) && (row.length === 4 || row.length === 6) && row.every((v: string) => typeof v === 'string') && row[0]) {
+            if (Array.isArray(row) && (row.length === 4 || row.length === 6 || (row.length >= 7 && row.length <= 10 && row[6] === 'v2')) && row.every((v: string) => typeof v === 'string') && row[0]) {
               const item = emptyPostUi();
               item.id = row[0];
               item.type = row[1];
@@ -3419,6 +3417,9 @@ struct Index {
               item.content = row[3];
               item.targetContent = row[4] || '';
               item.linkTitle = row[5] || '';
+              if (row[6] === 'v2') {
+                item.savedPreviewUrls = row.slice(7).filter((url: string) => url.length <= 1024 && isWebAddress(url));
+              }
               rows.push(item);
             }
           } catch (_) {}
@@ -3969,6 +3970,8 @@ struct Index {
   }
 
   private openSearch(): void {
+    if (this.screen !== 'main') { return; }
+    this.searchPressed = false;
     this.blurInput();
     this.searchCategory = 0;
     this.searchingTopics = false;
@@ -3981,7 +3984,10 @@ struct Index {
     this.searchError = '';
     this.searching = false;
     this.searchSeq = this.searchSeq + 1;
-    this.pushStack('search');
+    const show = (): void => { this.pushStack('search'); };
+    if (this.animEnabled) {
+      this.getUIContext().animateTo({ duration: 320, curve: Curve.FastOutSlowIn }, show);
+    } else { show(); }
   }
 
   private async openCompose(): Promise<void> {
@@ -4051,7 +4057,10 @@ struct Index {
     this.searchSeq++;
     this.searching = false;
     this.searchingTopics = false;
-    this.closeTopLayer('search');
+    const hide = (): void => { this.closeTopLayer('search'); };
+    if (this.animEnabled) {
+      this.getUIContext().animateTo({ duration: 260, curve: Curve.FastOutSlowIn }, hide);
+    } else { hide(); }
   }
 
   private closeUser(): void {
@@ -4294,6 +4303,22 @@ struct Index {
           .width('100%')
           .height('100%')
           .visibility((this.screen !== 'detail' && this.screen !== 'compose' && this.screen !== 'settings') ? Visibility.Visible : Visibility.Hidden)
+          // 搜索按钮和目标页处在同一可见层，避免返回时父容器提前隐藏共享元素。
+          if (this.activeTab === 1 || this.screenStack.indexOf('search') >= 0) {
+            Stack({ alignContent: Alignment.BottomEnd }) {
+              if (this.screenStack.indexOf('search') >= 0) {
+                Stack() {
+                  this.SearchView()
+                }.width('100%').height('100%')
+                  .padding({ top: this.statusInset, bottom: this.gestureInset })
+                  .backgroundColor(this.pageBg()).borderRadius(0).clip(true)
+                  .geometryTransition('discover_search').transition(TransitionEffect.IDENTITY)
+                  .onTouch((event: TouchEvent) => { event.stopPropagation(); })
+              } else if (this.screen === 'main' && !this.repostOpen && !this.storyOpen && !this.previewOpen && !this.videoOpen) {
+                this.DiscoverSearchButton()
+              }
+            }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent)
+          }
           Stack() {
           if (this.screenStack.indexOf('topic') >= 0) {
             Stack() {
@@ -4307,18 +4332,6 @@ struct Index {
               event.stopPropagation();
             })
             .zIndex(this.screenStack.lastIndexOf('topic') + 1)
-          }
-
-          if (this.screenStack.indexOf('search') >= 0) {
-            Stack() {
-              this.SearchView()
-            }
-            .width('100%')
-            .height('100%')
-            .onTouch((event: TouchEvent) => {
-              event.stopPropagation();
-            })
-            .zIndex(this.screenStack.lastIndexOf('search') + 1)
           }
 
           if (this.screenStack.indexOf('user') >= 0) {
@@ -4399,7 +4412,7 @@ struct Index {
           .width('100%').height('100%')
           .padding({ top: this.statusInset, bottom: this.gestureInset })
           .backgroundColor(this.screen === 'main' ? Color.Transparent : this.pageBg())
-          .visibility(this.screen === 'main' ? Visibility.Hidden : Visibility.Visible)
+          .visibility(this.screen === 'main' || this.screen === 'search' ? Visibility.Hidden : Visibility.Visible)
         }
         .width('100%')
         .height('100%')
@@ -5023,7 +5036,7 @@ struct Index {
         this.StoryOwnItem()
         ForEach(this.storyGroups, (group: StoryGroupUi) => {
           this.StoryGroupItem(group)
-        }, (group: StoryGroupUi) => group.userId + '_' + group.latestAt + '_' + group.stories.length)
+        }, (group: StoryGroupUi) => JSON.stringify([group.userId, group.authorName, group.avatarUrl, group.latestAt, group.stories.length]))
         if (this.storiesLoading && this.storyGroups.length === 0) {
           LoadingProgress()
             .width(18)
@@ -5491,6 +5504,42 @@ struct Index {
     return this.bookmarks.some((p: PostUi) => p.id === id);
   }
 
+  private bookmarkPhotos(item: PostUi): string[] {
+    if (item.savedPreviewUrls !== undefined) { return item.savedPreviewUrls; }
+    const result: string[] = [];
+    const images = item.imageUrls ?? [];
+    const thumbs = item.thumbnailUrls ?? [];
+    const urls = images.map((url: string, index: number) =>
+      thumbs[index] && thumbs[index].length <= 1024 && isWebAddress(thumbs[index]) ? thumbs[index] : url);
+    for (const url of urls.concat(item.targetThumbnailUrls ?? item.targetImageUrls ?? [])) {
+      if (url && url.length <= 1024 && isWebAddress(url) && !result.includes(url)) { result.push(url); }
+      if (result.length === 3) { break; }
+    }
+    return result;
+  }
+
+  // 仅在旧记录出现在视口中时补图。账号切换或取消收藏后丢弃迟到的响应。
+  private async fillSavedPhotos(item: PostUi): Promise<void> {
+    if (item.savedPreviewUrls !== undefined || this.fetchingSaved.has(item.id)) { return; }
+    const epoch = this.sessionEpoch;
+    this.fetchingSaved.add(item.id);
+    try {
+      let post = this.findPostById(item.id);
+      if (!post && !this.offline && item.type === 'ORIGINAL_POST') {
+        post = await JikeApi.get().getPostDetail(item.id);
+      }
+      if (!post || post.id !== item.id || this.sessionEpoch !== epoch || this.bookmarkWriting) { return; }
+      const updated = copyPost(item);
+      updated.savedPreviewUrls = this.bookmarkPhotos(post);
+      this.bookmarks = this.bookmarks.map((row: PostUi) =>
+        row.id === item.id && row.savedPreviewUrls === undefined ? updated : row);
+    } catch (_) {
+      // 保留旧摘要，详情不可用时不阻塞其它收藏。
+    } finally {
+      if (this.sessionEpoch === epoch) { this.fetchingSaved.delete(item.id); }
+    }
+  }
+
   private async toggleBookmark(item: PostUi): Promise<void> {
     if (this.bookmarkWriting || !item.id) { return; }
     const store = this.composePrefs;
@@ -5499,13 +5548,17 @@ struct Index {
     const next = this.bookmarks.filter((p: PostUi) => p.id !== item.id);
     if (!remove) {
       if (next.length >= 100) { this.toast('已达到 100 条收藏上限'); return; }
-      next.unshift(item);
+      const saved = copyPost(item);
+      saved.savedPreviewUrls = this.bookmarkPhotos(item);
+      next.unshift(saved);
     }
     this.bookmarkWriting = true;
     try {
-      const entries = next.map((p: PostUi) =>
-        JSON.stringify([p.id, p.type, p.authorName.slice(0, 48), (p.content || '').slice(0, 120),
-          (p.targetContent || '').slice(0, 120), (p.linkTitle || '').slice(0, 80)]));
+      const entries = next.map((p: PostUi) => {
+        const row = [p.id, p.type, p.authorName.slice(0, 48), (p.content || '').slice(0, 120),
+          (p.targetContent || '').slice(0, 120), (p.linkTitle || '').slice(0, 80)];
+        return JSON.stringify(p.savedPreviewUrls === undefined ? row : row.concat(['v2'], p.savedPreviewUrls));
+      });
       if (entries.length > 0) { store.putSync('bookmarks_v1', entries); }
       else { store.deleteSync('bookmarks_v1'); }
       await store.flush();
@@ -5692,7 +5745,7 @@ struct Index {
   CompactText(body: CompactBody, quoted: boolean, expanded: boolean) {
     if (body.text) {
       Text(body.text).fontSize(quoted ? (expanded ? 14 : 13) : 16)
-        .lineHeight(quoted ? 21 : 24).margin({ top: quoted ? 4 : 8 }).width('100%')
+        .lineHeight(quoted ? 21 : 24).margin({ top: quoted ? 4 : 8 }).constraintSize({ maxWidth: '100%' })
         .maxLines(expanded ? 10000 : (quoted ? 4 : 10)).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor(this.tc(quoted && !expanded ? '#555555' : '#111111'))
         .copyOption(expanded ? CopyOptions.LocalDevice : CopyOptions.None)
@@ -5700,7 +5753,7 @@ struct Index {
     ForEach(body.links, (link: WebLink) => {
       Text(link.label).fontSize(quoted ? 14 : 15).lineHeight(22).fontWeight(FontWeight.Medium)
         .fontColor(this.linkBlue()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%').padding({ top: 6, bottom: 4 }).accessibilityText('链接 ' + link.label)
+        .constraintSize({ maxWidth: '100%' }).padding({ top: 6, bottom: 4 }).accessibilityText('链接 ' + link.label)
         .onClick(() => { this.openSharedLink(link.address); })
         .bindContextMenu(this.LinkOptions(link.address), ResponseType.LongPress)
     }, (link: WebLink) => link.address + '_' + link.label)
@@ -5827,7 +5880,13 @@ struct Index {
       }
       .width('100%')
 
-      this.CompactText(this.postBody(item, false), false, false)
+      if (item.targetId && item.targetId !== item.id && item.content) {
+        Column() {
+          this.CompactText(this.postBody(item, false), false, false)
+        }.alignItems(HorizontalAlign.Start).onClick(() => { this.openDetail(item, scope); })
+      } else {
+        this.CompactText(this.postBody(item, false), false, false)
+      }
 
       if (item.imageUrls.length > 0) {
         this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope, item.thumbnailUrls ?? [])
@@ -5839,13 +5898,16 @@ struct Index {
             Text('转发自 ' + item.targetAuthorName).fontSize(12).fontColor(this.tc('#888888'))
           }
           this.CompactText(this.postBody(item, true), true, false)
-          if (item.targetId) {
+          if (item.targetId && item.targetId !== item.id) {
             Text('查看原动态').fontSize(13).fontColor(this.accentInk()).padding({ top: 6, bottom: 4 })
-              .onClick(() => { this.openOriginal(item); })
           }
         }
         .width('100%').padding(10).margin({ top: 8 }).backgroundColor(this.pc('#F4F4F6', '#2C2C2E')).borderRadius(8)
         .alignItems(HorizontalAlign.Start)
+        .onClick(() => {
+          if (item.targetId && item.targetId !== item.id) { this.openOriginal(item); }
+          else { this.openDetail(item, scope); }
+        })
       }
 
       this.VideoCard(item)
@@ -5869,7 +5931,8 @@ struct Index {
     .geometryTransition('post_hero_' + scope + '_' + item.id)
     .transition(TransitionEffect.IDENTITY)
     .onClick(() => {
-      this.openDetail(item, scope);
+      if (item.targetId && item.targetId !== item.id) { this.openOriginal(item); }
+      else { this.openDetail(item, scope); }
     })
     }
   }
@@ -5999,11 +6062,11 @@ struct Index {
                   }
                   if (this.detail.targetId && this.detail.targetId !== this.detail.id) {
                     Text('查看原动态').fontSize(14).fontColor(this.accentInk()).padding(6)
-                      .onClick(() => { this.openOriginal(this.detail); })
                   }
                 }
                 .width('100%').padding(12).margin({ top: 10 }).backgroundColor(this.pc('#F1F1F3', '#2C2C2E')).borderRadius(8)
                 .alignItems(HorizontalAlign.Start)
+                .onClick(() => { this.openOriginal(this.detail); })
               }
 
               ForEach([this.detail], (post: PostUi) => {
@@ -6012,6 +6075,8 @@ struct Index {
                 post.content, post.avatarUrl]))
             }
             .width('100%').padding(12).backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
+            .alignItems(HorizontalAlign.Start)
+            .onClick(() => { this.openOriginal(this.detail); })
             .bindContextMenu(this.CopyPostMenu(this.detail), ResponseType.LongPress)
               .border({ width: 0, color: this.cardBorder() }).borderRadius(14).shadow({ radius: 6, color: this.cardShadow(), offsetY: 2 })
 
@@ -6405,7 +6470,7 @@ struct Index {
                 .onClick(() => {
                   this.switchStoryGroup(g);
                 })
-              }, (g: StoryGroupUi) => 'sv_' + g.userId + '_' + g.stories.length)
+              }, (g: StoryGroupUi) => JSON.stringify([g.userId, g.authorName, g.avatarUrl, g.latestAt, g.stories.length]))
             }
             .constraintSize({ minWidth: '100%' })
             .padding({ left: 8, right: 8, top: 6, bottom: 2 })
@@ -6420,7 +6485,10 @@ struct Index {
 
           // 当前状态作者与关闭按钮
           Row() {
-            this.StoryAvatar(this.storyViewerAvatar, this.storyViewerName, 28)
+            // @Builder 的值参数不会随用户切换重建 Image，按作者身份和地址隔离加载。
+            ForEach([this.storyViewerAvatar], (url: string) => {
+              this.StoryAvatar(url, this.storyViewerName, 28)
+            }, (url: string) => JSON.stringify([this.storyViewerUserId, this.storyViewerName, url]))
             Column() {
               Text(this.storyViewerName === '' ? '即友' : this.storyViewerName)
                 .fontSize(14)
@@ -7093,11 +7161,39 @@ struct Index {
   }
 
   @Builder
+  DiscoverSearchButton() {
+    Stack() {
+      Button({ type: ButtonType.Circle, stateEffect: true }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(24).fontWeight(FontWeight.Medium)
+          .fontColor([this.tc('#111111')])
+      }.width(56).height(56).padding(0)
+        .backgroundColor(this.pc('#8FFFFFFF', '#94161B1E'))
+        .accessibilityText('搜索动态、用户和圈子')
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down) { this.searchPressed = true; }
+          if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.searchPressed = false; }
+        })
+        .onClick(() => { this.openSearch(); })
+    }.width(56).height(56).borderRadius(28)
+      .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
+      .backgroundBlurStyle(this.surfaceBlur())
+      .systemMaterial(this.surfaceMaterial(this.glassLevel, this.darkNow()))
+      .border({ width: 1, color: this.pc('#F0FFFFFF', '#69FFFFFF') })
+      .shadow({ radius: 16, color: this.pc('#40182D3C', '#99000000'), offsetY: 5 })
+      .scale({ x: this.searchPressed ? 0.92 : 1, y: this.searchPressed ? 0.92 : 1 })
+      .animation({ duration: this.animEnabled ? 110 : 0, curve: Curve.EaseOut })
+      .margin({ right: 20, bottom: this.gestureInset + 86 })
+      .geometryTransition('discover_search').transition(TransitionEffect.IDENTITY)
+  }
+
+  @Builder
   SearchView() {
     Column() {
       Row() {
         this.GlassButton($r('sys.symbol.chevron_left'), '返回', () => { this.closeSearch(); })
-        Search({ placeholder: '搜索动态 / 用户 / 圈子', value: this.keyword }).margin({ left: 8 })
+        Search({ placeholder: '动态、用户、圈子', value: this.keyword }).margin({ left: 8 })
+          .placeholderFont({ size: 14 })
+          .enableHapticFeedback(true)
           .cancelButton({ style: CancelButtonStyle.INPUT })
           .layoutWeight(1)
           .height(40)
@@ -7276,7 +7372,7 @@ struct Index {
     .height('100%')
     .padding({ top: 10 })
     .backgroundColor(this.pageBg())
-    .transition(this.tabTransition())
+    .transition(this.animEnabled ? TransitionEffect.OPACITY : TransitionEffect.IDENTITY)
   }
 
   @Builder
@@ -7929,7 +8025,7 @@ struct Index {
           Row({ space: 12 }) {
             Column({ space: 4 }) {
               Text('滑动时收起底栏').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
-          Text('停止滑动约 0.9 秒后平滑展开').fontSize(12).fontColor(this.tc('#888888'))
+          Text('停止滑动约 0.6 秒后平滑展开').fontSize(12).fontColor(this.tc('#888888'))
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             Toggle({ type: ToggleType.Switch, isOn: this.autoHideBar })
               .selectedColor(this.accentBg()).onChange((on: boolean) => { this.setAutoHideBar(on); })
@@ -8620,20 +8716,25 @@ struct Index {
     if (index !== 2) { this.schedulePaging(); }
   }
 
-  private meTabStyle(title: string): SubTabBarStyle {
-    return SubTabBarStyle.of(title)
-      .indicator({ color: this.accentBg(), height: 3, width: 26, borderRadius: 2 })
-      .labelStyle({ selectedColor: this.tc('#111111'), unselectedColor: this.tc('#888888'),
-        font: { size: 15, weight: FontWeight.Medium } });
+  @Builder
+  MeTabLabel(title: string, section: number) {
+    Column({ space: 5 }) {
+      Text(title).width('100%').textAlign(TextAlign.Center).maxLines(1)
+        .fontSize(16).minFontSize(12).maxFontSize(16).maxFontScale(1.3)
+        .fontWeight(this.meSection === section ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.meSection === section ? this.tc('#111111') : this.tc('#888888'))
+      Row().width(26).height(3).borderRadius(2)
+        .backgroundColor(this.meSection === section ? this.accentBg() : Color.Transparent)
+    }.width('100%').height(54).justifyContent(FlexAlign.Center)
   }
 
   @Builder
   MeSections() {
     Tabs({ index: this.meSection, barPosition: BarPosition.Start }) {
-      TabContent() {}.tabBar(this.meTabStyle('我的动态'))
-      TabContent() {}.tabBar(this.meTabStyle('相册'))
-      TabContent() {}.tabBar(this.meTabStyle('收藏'))
-    }.width('100%').height(46).barHeight(45).barMode(BarMode.Fixed).scrollable(false)
+      TabContent() {}.tabBar(this.MeTabLabel('我的动态', 0))
+      TabContent() {}.tabBar(this.MeTabLabel('相册', 1))
+      TabContent() {}.tabBar(this.MeTabLabel('收藏', 2))
+    }.width('100%').height(56).barHeight(54).barMode(BarMode.Fixed).scrollable(false)
       .animationDuration(this.animEnabled ? 160 : 0)
       .onChange((index: number) => { this.selectMeSection(index); })
     Divider().strokeWidth(0.5).color(this.pc('#ECEEF0', '#343A3A')).margin({ bottom: 10 })
@@ -8644,8 +8745,18 @@ struct Index {
     Row({ space: 8 }) {
       Column({ space: 6 }) {
         Text(item.authorName || '动态').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111'))
-        Text(item.content || item.targetContent || item.linkTitle || '图片动态').fontSize(14).maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.tc('#555555'))
+        if (item.content || item.targetContent || item.linkTitle || !item.savedPreviewUrls?.length) {
+          Text(item.content || item.targetContent || item.linkTitle || '图片动态').fontSize(14).maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(this.tc('#555555'))
+        }
+        if (item.savedPreviewUrls?.length) {
+          Row({ space: 5 }) {
+            ForEach(item.savedPreviewUrls, (url: string) => {
+              Image(url).width('31%').aspectRatio(1).objectFit(ImageFit.Cover)
+                .borderRadius(9).backgroundColor(this.pc('#F1F2F4', '#252528')).draggable(false)
+            }, (url: string) => url)
+          }.width('100%').margin({ top: 2 })
+        }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         .onClick(() => {
           if (item.type === 'REPOST') { this.viewRepost(item.id, item); }
@@ -8812,7 +8923,10 @@ struct Index {
           ListItem() {
             Column() { this.SavedRow(item) }.width('100%').padding({ left: 16, right: 16 })
           }
-        }, (item: PostUi) => 'saved_' + item.id)
+          .onVisibleAreaChange([0], (visible: boolean) => {
+            if (visible) { this.fillSavedPhotos(item); }
+          })
+        }, (item: PostUi) => JSON.stringify([item.id, item.savedPreviewUrls]))
       } else if (this.myPosts.length > 0) {
         LazyForEach(this.myPostsSource, (item: PostUi) => {
           ListItem() {

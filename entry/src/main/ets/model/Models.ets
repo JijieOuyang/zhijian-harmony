@@ -183,6 +183,8 @@ export interface PostUi {
   imageUrls: string[];
   imageAspects: number[];
   thumbnailUrls?: string[];
+  targetThumbnailUrls?: string[];
+  savedPreviewUrls?: string[];
   linkImage?: string;
   linkSource?: string;
   linkDescription?: string;
