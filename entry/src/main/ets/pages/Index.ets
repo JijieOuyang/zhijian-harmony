@@ -3665,7 +3665,7 @@ struct Index {
     if (this.animEnabled) {
       try {
         const ui = this.getUIContext();
-        const rect = ui.getComponentUtils().getRectangleById('chooseTopic');
+        const rect = ui.getComponentUtils().getRectangleById(this.composeTopicName ? 'changeTopic' : 'chooseTopic');
         if (rect.size.width > 0) {
           this.pickerAnchorX = ui.px2vp(rect.windowOffset.x + rect.size.width / 2) - this.pageOriginX;
           this.pickerAnchorY = ui.px2vp(rect.windowOffset.y + rect.size.height / 2) - this.pageOriginY;
@@ -4622,12 +4622,11 @@ struct Index {
           .padding({ top: this.statusInset, bottom: this.gestureInset })
           .hitTestBehavior(this.screen === 'main' || this.screen === 'search' ? HitTestMode.None : HitTestMode.Default)
           if (this.screen !== 'main' && this.screen !== 'search') {
-            // 让覆盖页的安全区保持不透明，避免下方动态透进导航手势区。
-            Column() {
-              Row().width('100%').height(this.statusInset).backgroundColor(this.pageBg())
-              Blank()
-              Row().width('100%').height(this.gestureInset).backgroundColor(this.pageBg())
-            }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+            // 只绘制系统栏范围，避免全屏占位组件拦截二级页面的点击。
+            Row().width('100%').height(this.statusInset).backgroundColor(this.pageBg())
+              .position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
+            Row().width('100%').height(this.gestureInset).backgroundColor(this.pageBg())
+              .position({ x: 0, y: '100%' }).translate({ y: -this.gestureInset }).hitTestBehavior(HitTestMode.None)
           }
         }
         .width('100%')
@@ -7441,7 +7440,7 @@ struct Index {
                   .padding({ left: 12, right: 10, top: 7, bottom: 7 })
                   .borderRadius(16)
                   .backgroundColor(this.accentSoftBg())
-                  .id('chooseTopic')
+                  .id('changeTopic')
                   .onClick(() => {
                     this.openTopicPicker();
                   })

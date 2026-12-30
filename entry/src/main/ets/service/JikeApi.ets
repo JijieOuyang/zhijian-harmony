@@ -607,6 +607,9 @@ export class JikeApi {
         expectDataType: http.HttpDataType.STRING
       });
       return response.responseCode === 200 && typeof response.result === 'string' ? response.result : '';
+    } catch (_) {
+      // 预览请求失败时保留原链接，圈子页继续使用搜索资料。
+      return '';
     } finally { request.destroy(); }
   }
 

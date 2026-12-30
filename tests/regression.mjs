@@ -412,7 +412,7 @@ test('slow story list cannot lock feed refresh or trigger duplicate feed request
 test('manual story navigation never starts an auto-dismiss timer',()=>{
   const {page,jobs,advance}=fixture();
   delete page.activeStory;
-  Object.assign(page,{storyOpen:true,storyViewerStories:[{id:'first'},{id:'second'},{id:'third'}],storyIndex:0});
+  Object.assign(page,{storyOpen:true,pendingStoryLikes:new Set(),storyViewerStories:[{id:'first'},{id:'second'},{id:'third'}],storyIndex:0});
   page.markActiveStoryRead(); advance(1800); page.nextStory();
   assert.equal(page.activeStory().id,'second');
   assert.equal(jobs.size,0);

@@ -22,7 +22,7 @@ const names = [
   'confirmPhotoSave','saveLocalProfile','changeProfileField','closeProfileEditor','initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
   'targetTransform','revealPreview','finishPreview','closePreview','longPhotoHeight','recordPhotoSize','applyPreviewPan','commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
-  'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
+  'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','changeStory','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
 ];
 const webTools=readFileSync(new URL('../entry/src/main/ets/util/WebLinks.ets',import.meta.url),'utf8').replaceAll('export ','');
 const code=stripTypeScriptTypes(webTools+'\nclass Page {\n'+names.map(method).join('\n')+'\n}\nPage');
@@ -46,6 +46,7 @@ function fixture() {
   });
   const page=Object.assign(new Page(),{
     screen:'main',activeTab:3,screenStack:['main'],resumes:[],sessionEpoch:1,animEnabled:false,
+    pendingStoryLikes:new Set(),
     discoverCursors:new Set(),noticeCursors:new Set(),topicCursors:new Set(),userListCursors:new Set(),
     discoverSeq:0,topicReqSeq:1,userReqSeq:1,userPostsSeq:0,userListSeq:1,visitorReqSeq:1,detailReqSeq:1,
     searchSeq:1,composeTopicSearchSeq:1,profileSeq:0,profile:{},userProfile:{username:'u',followerCount:4},
@@ -444,7 +445,6 @@ test('状态评论：同一条状态关闭再打开，旧响应不能结束新�
 });
 test('状态点赞：去重、取消和失败不改计数',async()=>{
   const {page,api}=fixture();
-  page.pendingStoryLikes=new Set();
   let story={id:'s',likeCount:0,liked:false},calls=0;
   page.activeStory=()=>story;
   page.applyStoryUpdate=v=>story=v;
@@ -888,4 +888,36 @@ test('提及卡片：正文与评论共用头像、昵称、主题底色和点�
   assert.match(chip,/textBackgroundStyle/);
   assert.ok(chip.split('this.visitMention(piece)').length >= 4);
   for(const view of ['CommentText','CompactText'])assert.match(method(view),/this\.MentionChip\(piece\)/);
+});
+
+test('状态点赞：快速翻页后按动态去重，后发请求先成功，前一条单独回滚',async()=>{
+  const {page,api}=fixture();
+  const first=Promise.withResolvers(),second=Promise.withResolvers(),calls=[];
+  Object.assign(page,{
+    storyViewerStories:['a','b'].map(id=>({id,liked:false,likeCount:8})),storyIndex:0,
+    activeStory(){return this.storyViewerStories[this.storyIndex]},
+    applyStoryUpdate(story){
+      this.storyViewerStories[this.storyViewerStories.findIndex(x=>x.id===story.id)]=story;
+    },
+    markActiveStoryRead(){}
+  });
+  api.likeStory=id=>{calls.push(id);return id==='a'?first.promise:second.promise};
+  const a=page.toggleStoryLike();
+  assert.equal(page.activeStory().liked,true);
+  page.changeStory(1);
+  assert.equal(page.storyLikeBusy,false);
+  const b=page.toggleStoryLike();
+  page.changeStory(0);
+  await page.toggleStoryLike();
+  assert.deepEqual(calls,['a','b']);
+  second.resolve();await b;
+  assert.equal(page.storyLikeBusy,true);
+  first.reject(Error('offline'));await a;
+  assert.equal(page.activeStory().liked,false);
+  assert.equal(page.activeStory().likeCount,8);
+  page.changeStory(1);
+  assert.equal(page.storyLikeBusy,false);
+  assert.equal(page.activeStory().liked,true);
+  assert.equal(page.activeStory().likeCount,9);
+  assert.equal(page.pendingStoryLikes.size,0);
 });
