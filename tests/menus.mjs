@@ -19,9 +19,9 @@ const names = [
   'dismissTopicPicker','openTopicPicker','searchComposeTopics','selectComposeTopic','clearComposeTopic',
   'saveComposeDraft','clearComposeDraft','rememberRecentTopic','submitPost','pickComposeImages','removeComposeImage',
   'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','bookmarkPhotos','fillSavedPhotos','setStoryAuthor','switchStoryGroup','isSaved','filteredBookmarks',
-  'initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','applyGlass','resetSettings',
+  'initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
-  'targetTransform','revealPreview','finishPreview','closePreview','commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
+  'targetTransform','revealPreview','finishPreview','closePreview','longPhotoHeight','recordPhotoSize','applyPreviewPan','commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
   'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
 ];
 const webTools=readFileSync(new URL('../entry/src/main/ets/util/WebLinks.ets',import.meta.url),'utf8').replaceAll('export ','');
@@ -505,11 +505,10 @@ test('设置：深浅色、两套配色、三档玻璃、阅读开关和恢复�
   const {page,settings}=fixture();
   for(const v of ['system','dark','light']){page.applyTheme(v);assert.equal(settings.theme,v)}
   for(const v of ['forest','yellow']){page.applyAccent(v);assert.equal(settings.accent,v)}
-  for(const v of [0,1,2]){page.applyGlass(v);assert.equal(settings.glass_intensity_v2,v)}
   page.setShowStories(false);page.setAutoHideBar(true);
   assert.equal(settings.showStories,false);assert.equal(settings.autoHideBar,true);
   page.resetSettings();
-  assert.deepEqual(settings,{theme:'system',accent:'forest',glass_intensity_v2:2,autoHideBar:false,showStories:true,anim:true});
+  assert.deepEqual(settings,{theme:'system',accent:'forest',autoHideBar:false,showStories:true,anim:true});
 });
 test('设置：关于使用安装包版本，退出登录仅在确认后触发',async()=>{
   const {page,api}=fixture();
@@ -598,7 +597,7 @@ test('看图：横滑翻页、边界回弹、短距离下拉和下滑退出',()=
   const bind=runInNewContext(stripTypeScriptTypes('(function(){return '+gesture+'})'),{PanGesture:()=>pan});
   bind.call(page);
   const results=[];
-  Object.assign(page,{previewZoom:1,previewIndex:0,previewUrls:['a','b'],pageWidth:360,
+  Object.assign(page,{previewZoom:1,previewRatios:[],previewIndex:0,previewUrls:['a','b'],pageWidth:360,
     settlePreviewSwipe:index=>{results.push(index);page.previewIndex=index},
     springPreviewDrag:()=>results.push('spring'),closePreview:()=>results.push('close')});
   function drag(offsetX,offsetY){
@@ -656,35 +655,35 @@ test('收藏：点按写入，详情可读，取消后主页搜索结果同步�
   await page.toggleBookmark({...post});
   assert.equal(page.isSaved('x'),false);assert.equal(page.filteredBookmarks().length,0);
 });
-test('玻璃：最高档开启超厚、光感和阴影，设备不支持时改用超厚组件模糊',()=>{
+test('玻璃：统一清透、光感和阴影，设备不支持时改用薄模糊',()=>{
   const {page}=fixture();
   for(const dark of [true,false]){
-    Object.assign(page,{darkNow:()=>dark,glassLevel:2,hasGlass:true});
-    const m=page.navigationMaterial(2);
-    assert.equal(m.style,4);assert.ok(m.lightEffect.color);assert.ok(m.interactive && m.applyShadow);
-    assert.equal(page.surfaceBlur(),0);page.hasGlass=false;assert.equal(page.surfaceBlur(),3);
+    Object.assign(page,{darkNow:()=>dark,hasGlass:true});
+    const m=page.navigationMaterial();
+    assert.equal(m.style,0);assert.ok(m.lightEffect.color);assert.ok(m.interactive && m.applyShadow);
+    assert.equal(page.surfaceBlur(),0);page.hasGlass=false;assert.equal(page.surfaceBlur(),1);
   }
 });
 test('页面结构：四宫格入口已移除，选圈遮罩在根窗口层，内容避开系统手势区',()=>{
   assert.doesNotMatch(src,/sys\.symbol\.more|this\.PostActions\(|this\.PersonalMenu\(|this\.LibraryView\(/);
   assert.match(src,/sys\.symbol\.bookmark_fill/);
-  const root=method('build');
+  const root=src.slice(src.indexOf('  build() {',src.indexOf('@Entry')));
   assert.match(root,/composeTopicPickerOpen/);assert.match(root,/bottom: 16 \+ this\.gestureInset/);
   assert.doesNotMatch(method('ComposeView'),/composeTopicPickerOpen/);
-  assert.match(method('MeSections'),/TabContent.*我的动态[\s\S]*TabContent.*相册[\s\S]*TabContent.*收藏/);
+  assert.match(method('MeSections'),/TabContent.*动态[\s\S]*TabContent.*相册[\s\S]*TabContent.*收藏/);
 });
 
 test('状态：同为首张时切换作者、缺图占位、重复点击与空组',()=>{
   const {page}=fixture();
   let restarts=0;
   Object.assign(page,{storyOpen:true,storyViewerUserId:'a',storyViewerAvatar:'photoA',storyIndex:0,
-    storyProgress:0.7,storySheetMode:'comments',storyComments:[{}],restartStoryTimer(){restarts++}});
+    storySheetMode:'comments',storyComments:[{}],markActiveStoryRead(){restarts++},flyStoryAvatar(g){this.moved=g.userId}});
   const second={userId:'b',authorName:'乙',avatarUrl:'photoB',stories:[{id:'2'}]};
   page.switchStoryGroup(second);
   assert.equal(page.storyViewerAvatar,'photoB');
   assert.equal(page.storyViewerName,'乙');
   assert.equal(page.storyViewerStories[0].id,'2');
-  assert.equal(page.storyProgress,0);
+  assert.equal(page.moved,'b');
   assert.equal(page.storyComments.length,0);
   page.switchStoryGroup(second);
   page.switchStoryGroup({userId:'c',stories:[]});
@@ -796,7 +795,7 @@ test('看图：按窗口密度与安全区计算当前缩略图，离屏或已�
 test('看图：横滑未结束时返回，以新图为目标，重复返回和旧回调均无效',()=>{
   const {page,animations,finish}=fixture();
   const targets=[];
-  Object.assign(page,{previewOpen:true,previewClosing:false,previewIndex:0,previewUrls:['a','b'],
+  Object.assign(page,{previewOpen:true,previewClosing:false,previewRatios:[],previewIndex:0,previewUrls:['a','b'],
     previewGroup:'album_mine',previewKey:'p_album_mine_0',animEnabled:true,scrollPreviewStrip(){},
     targetTransform:key=>{targets.push(key);return [0.33,105,70]}});
   page.settlePreviewSwipe(1,360);
@@ -822,4 +821,23 @@ test('发现：移除右上刷新，保留下拉与空内容重试',()=>{
   assert.match(discover,/Button\('重新加载'\)/);
   assert.match(discover,/Refresh\(\{ refreshing: this.discoverRefreshing/);
   assert.match(discover,/this.refreshDiscover\(\)/);
+});
+
+test('单图隐藏缩略条，长图按宽度阅读且上下边界不会拖出空白',()=>{
+  const {page}=fixture();
+  Object.assign(page,{previewOpen:true,previewClosing:false,pageWidth:360,pageHeight:800,statusInset:30,gestureInset:10,
+    previewZoom:1,previewIndex:0,previewUrls:['x'],previewRatios:[]});
+  page.recordPhotoSize(0,'stale',300,6000);
+  assert.equal(page.longPhotoHeight(0),0);
+  page.recordPhotoSize(0,'x',600,4800);
+  assert.equal(page.longPhotoHeight(0),2950);
+  page.applyPreviewPan(0,-9999);assert.equal(page.previewPanY,-2190);
+  page.applyPreviewPan(0,90);assert.equal(page.previewPanY,0);
+  assert.match(method('ImageViewer'),/previewUrls.length > 1\) \{\s*List\(\{ scroller: this.previewStripScroller/);
+});
+test('主页与通知：支持横滑，仅显示点赞',()=>{
+  assert.match(method('MeView'),/priorityGesture\(PanGesture\(\{ direction: PanDirection.Horizontal/);
+  assert.match(method('MeView'),/this.selectMeSection/);
+  assert.doesNotMatch(src,/赞和收藏|我的动态|玻璃强度/);
+  assert.match(method('NoticeView'),/NoticeTabItem\('点赞', 'like'\)/);
 });

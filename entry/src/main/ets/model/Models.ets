@@ -29,6 +29,11 @@ export interface UserFields {
   screenName?: string;
   nickname?: string;
   bio?: string;
+  city?: string;
+  province?: string;
+  country?: string;
+  verifyMessage?: string;
+  createdAt?: string;
   briefIntro?: string;
   verified?: boolean;
   isVerified?: boolean;
@@ -57,9 +62,18 @@ export interface ApiUser extends UserFields {
 }
 
 export interface ApiTopic extends TopicFields {
+  intro?: string;
+  squarePicture?: ApiImage;
+  pictureUrl?: string;
+  subscribersCount?: number;
+  subscribersDescription?: string;
 }
 
 export interface ApiLinkInfo {
+  coverUrl?: string;
+  thumbnailUrl?: string;
+  imageUrl?: string;
+  originalUrl?: string;
   description?: string;
   summary?: string;
   image?: ApiImage;
@@ -71,6 +85,12 @@ export interface ApiLinkInfo {
 }
 
 export interface ApiVideo {
+  highQualityUrl?: string;
+  lowQualityUrl?: string;
+  url720p?: string;
+  url480p?: string;
+  sourceUrl?: string;
+  urls?: string[];
   url?: string;
   playUrl?: string;
   videoUrl?: string;
@@ -105,6 +125,8 @@ export interface ApiPost {
   topic?: ApiTopic | null;
   pictures?: ApiImage[] | null;
   linkInfo?: ApiLinkInfo | null;
+  urlsInText?: ApiLinkInfo[] | null;
+  videoUrl?: string;
   target?: ApiPost | null;
   video?: ApiVideo | null;
   action?: string;
@@ -115,6 +137,10 @@ export interface ApiPost {
 }
 
 export interface ApiComment {
+  mentionUsers?: ApiUser[] | null;
+  mentionedUsers?: ApiUser[] | null;
+  targetUsers?: ApiUser[] | null;
+  urlsInText?: ApiLinkInfo[] | null;
   pictures?: ApiImage[] | null;
   id?: string;
   content?: string;
@@ -199,6 +225,12 @@ export interface PostUi {
   targetAvatarUrl?: string;
   targetLinkUrl?: string;
   targetLinkTitle?: string;
+  targetLinkImage?: string;
+  targetLinkSource?: string;
+  targetLikeCount?: number;
+  targetCommentCount?: number;
+  targetRepostCount?: number;
+  videoSources?: string[];
   targetContent: string;
   targetImageUrls: string[];
 }
@@ -218,6 +250,9 @@ export interface VisitorRecordUi {
 }
 
 export interface UserUi {
+  location?: string;
+  verifiedText?: string;
+  joined?: string;
   id: string;
   username: string;
   screenName: string;
@@ -232,6 +267,8 @@ export interface UserUi {
 }
 
 export interface TopicUi {
+  picture?: string;
+  subscribers?: string;
   id: string;
   content: string;
   briefIntro: string;
@@ -239,7 +276,15 @@ export interface TopicUi {
   postsCount: number;
 }
 
+export interface Mention {
+  name: string;
+  username: string;
+}
+
 export interface CommentUi {
+  mentions?: Mention[];
+  linkTitle?: string;
+  linkUrl?: string;
   id: string;
   createdMillis: number;
   imageUrls: string[];

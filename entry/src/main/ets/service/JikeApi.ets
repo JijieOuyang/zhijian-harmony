@@ -1,3 +1,4 @@
+import { WebLink, mediaSite, pageCard, isWebAddress } from '../util/WebLinks';
 import { http } from '@kit.NetworkKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
@@ -594,6 +595,42 @@ export class JikeApi {
     };
     const response: RawResponse = await this.authed(http.RequestMethod.POST, '/1.0/userRelation/unfollow', body);
     this.ensureOk(response);
+  }
+
+  // 公开页面只读取元数据。独立请求不携带登录标识，不跟随跳转。
+  private async publicPage(address: string): Promise<string> {
+    const request = http.createHttp();
+    try {
+      const response = await request.request(address, {
+        method: http.RequestMethod.GET, header: { 'Accept': 'text/html', 'User-Agent': WEB_UA },
+        maxRedirects: 0, maxLimit: 1536 * 1024, connectTimeout: 4500, readTimeout: 6000,
+        expectDataType: http.HttpDataType.STRING
+      });
+      return response.responseCode === 200 && typeof response.result === 'string' ? response.result : '';
+    } finally { request.destroy(); }
+  }
+
+  async mediaPreview(address: string): Promise<WebLink | null> {
+    if (!isWebAddress(address) || !address.startsWith('https://') || !mediaSite(address) ||
+      /\.(mp3|m4a|wav|mp4|m3u8)(?:[?#]|$)/i.test(address)) { return null; }
+    const metadata = pageCard(address, await this.publicPage(address));
+    return metadata.label || metadata.cover ? metadata : null;
+  }
+
+  async topicProfile(id: string, name: string): Promise<TopicUi | null> {
+    try {
+      const html = await this.publicPage('https://m.okjike.com/topics/' + encodeURIComponent(id));
+      const match = /<script[^>]+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+      if (match) {
+        const root = JSON.parse(match[1]) as Record<string, Object>;
+        const props = root['props'] as Record<string, Object>;
+        const page = props['pageProps'] as Record<string, Object>;
+        const topic = toTopicUi(page['topic'] as ApiTopic);
+        if (topic.id === id) { return topic; }
+      }
+    } catch (_) {}
+    const matches = await this.searchTopics(name);
+    return matches.find((topic: TopicUi) => topic.id === id) ?? null;
   }
 
   // 圈子搜索：POST /1.0/users/topics/search

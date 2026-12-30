@@ -9,6 +9,9 @@ import {
   ApiTopic,
   ApiUser,
   CommentUi,
+  Mention,
+  ApiLinkInfo,
+  ApiVideo,
   NoticeUi,
   ProfileVisitUi,
   PostUi,
@@ -105,6 +108,9 @@ export function toUserUi(user: ApiUser | undefined | null): UserUi {
     username: username,
     screenName: screenName,
     bio: textOr(user.bio, textOr(user.briefIntro)),
+    location: textOr(user.city) || textOr(user.province) || textOr(user.country),
+    verifiedText: textOr(user.verifyMessage),
+    joined: /^\d{4}-\d\d-/.test(textOr(user.createdAt)) ? textOr(user.createdAt).slice(0, 7).replace('-', '.') : '',
     followingCount: following,
     followerCount: follower,
     postCount: posts,
@@ -128,9 +134,11 @@ export function toTopicUi(topic: ApiTopic | undefined | null): TopicUi {
   return {
     id: textOr(topic.id),
     content: textOr(topic.content),
-    briefIntro: textOr(topic.briefIntro),
-    followersCount: numberOr(topic.followersCount, -1),
-    postsCount: numberOr(topic.postsCount)
+    briefIntro: textOr(topic.intro).trim() || textOr(topic.briefIntro).trim(),
+    picture: webUrl(pickImageUrl(topic.squarePicture)) || webUrl(topic.pictureUrl),
+    subscribers: textOr(topic.subscribersDescription),
+    followersCount: numberOr(topic.subscribersCount, numberOr(topic.followersCount, -1)),
+    postsCount: numberOr(topic.postsCount, -1)
   };
 }
 
@@ -144,9 +152,31 @@ export function isPostLike(post: ApiPost): boolean {
 
 function webUrl(value: string | undefined): string {
   if (typeof value !== 'string') { return ''; }
-  const url = value.trim();
+  const url = value.trim().replace(/^\/\//, 'https://');
   return /^https?:\/\/[^\s/?#@\\]+(?:[/?#][^\s]*)?$/i.test(url) ? url : '';
 }
+function linkAddress(info?: ApiLinkInfo | null): string {
+  return webUrl(info?.linkUrl) || webUrl(info?.url) || webUrl(info?.originalUrl);
+}
+
+function linkCover(info?: ApiLinkInfo | null): string {
+  return webUrl(info?.pictureUrl) || webUrl(pickImageUrl(info?.image)) || webUrl(info?.coverUrl) ||
+    webUrl(info?.imageUrl) || webUrl(info?.thumbnailUrl);
+}
+
+function mediaAddresses(media: ApiVideo | undefined | null, direct: string, link: string): string[] {
+  const urls: string[] = [];
+  const extra: string[] = Array.isArray(media?.urls) ? (media?.urls ?? []) : [];
+  const candidates = [media?.mp4Url, media?.playUrl, media?.videoUrl, media?.mediaUrl, direct,
+    media?.url720p, media?.url480p, media?.highQualityUrl, media?.lowQualityUrl, media?.sourceUrl,
+    media?.url, media?.hlsUrl, ...extra, /\.(mp4|m3u8|webm|m4v)(?:[?#]|$)/i.test(link) ? link : ''];
+  for (const raw of candidates) {
+    const address = webUrl(raw);
+    if (address && !urls.includes(address)) { urls.push(address); }
+  }
+  return urls;
+}
+
 export function toPostUi(post: ApiPost): PostUi {
   const type: string = textOr(post.type, 'ORIGINAL_POST');
   const content: string = textOr(post.content);
@@ -224,17 +254,15 @@ export function toPostUi(post: ApiPost): PostUi {
     pinned = true;
   }
 
-  const targetLink = post.target?.linkInfo;
-  const targetLinkUrl = webUrl(targetLink?.linkUrl) || webUrl(targetLink?.url);
-  const link = post.linkInfo ?? targetLink;
+  const targetLink = post.target?.linkInfo ?? post.target?.urlsInText?.[0];
+  const targetLinkUrl = linkAddress(targetLink) || firstWebAddress(targetContent);
+  const link = post.linkInfo ?? post.urlsInText?.[0] ?? targetLink;
   const media = post.video ?? post.target?.video;
   const linkTitle = textOr(link?.title).trim();
-  const explicitUrl = webUrl(link?.linkUrl) || webUrl(link?.url);
-  const linkUrl = explicitUrl || firstWebAddress(content);
+  const linkUrl = linkAddress(link) || firstWebAddress(content);
   const host = (linkUrl.split('/')[2] ?? '').split(/[?#]/)[0];
-  const videoUrl = webUrl(media?.playUrl) || webUrl(media?.videoUrl) || webUrl(media?.mediaUrl) ||
-    webUrl(media?.mp4Url) || webUrl(media?.url) || webUrl(media?.hlsUrl) ||
-    (/\.(mp4|m3u8|webm|m4v)(?:[?#]|$)/i.test(linkUrl) ? linkUrl : '');
+  const sources = mediaAddresses(media, textOr(post.videoUrl) || textOr(post.target?.videoUrl), linkUrl);
+  const videoUrl = sources[0] || '';
 
   return {
     id: textOr(post.id),
@@ -255,7 +283,8 @@ export function toPostUi(post: ApiPost): PostUi {
     imageUrls: imageUrls,
     thumbnailUrls: thumbnailUrls,
     imageAspects: imageAspects,
-    linkImage: webUrl(link?.pictureUrl) || webUrl(pickImageUrl(link?.image)),
+    linkImage: linkCover(link),
+    videoSources: sources,
     linkSource: textOr(link?.source) || host,
     linkDescription: textOr(link?.description) || textOr(link?.summary),
     videoUrl: videoUrl,
@@ -267,6 +296,11 @@ export function toPostUi(post: ApiPost): PostUi {
     targetAuthorName: targetAuthorName || (post.target?.user ? original.screenName : ''),
     targetAuthorUsername: original.username || original.id,
     targetAvatarUrl: original.avatarUrl,
+    targetLikeCount: post.target?.likeCount,
+    targetCommentCount: post.target?.commentCount,
+    targetRepostCount: post.target?.repostCount ?? post.target?.shareCount,
+    targetLinkImage: linkCover(targetLink),
+    targetLinkSource: textOr(targetLink?.source),
     targetLinkUrl: targetLinkUrl,
     targetLinkTitle: textOr(targetLink?.title).trim(),
     targetContent: targetContent,
@@ -304,9 +338,19 @@ export function toCommentUi(comment: ApiComment, nested: boolean = false): Comme
       if (reply && reply.id) { replies.push(toCommentUi(reply, true)); }
     }
   }
+  const mentions: Mention[] = [];
+  for (const person of comment.mentionUsers ?? comment.mentionedUsers ?? comment.targetUsers ?? []) {
+    if (!person) { continue; }
+    const username = textOr(person.username) || textOr(person.id);
+    const name = textOr(person.screenName) || textOr(person.nickname) || username;
+    if (username && name) { mentions.push({ name: name, username: username }); }
+  }
   const millis = Date.parse(textOr(comment.createdAt));
   return {
     id: textOr(comment.id),
+    mentions: mentions,
+    linkTitle: textOr(comment.urlsInText?.[0]?.title),
+    linkUrl: linkAddress(comment.urlsInText?.[0]),
     createdMillis: Number.isFinite(millis) ? millis : 0,
     imageUrls: images,
     replies: replies,
@@ -385,9 +429,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
 
   const rawType: string = textOr(notice.type);
   const actionType: string = action !== null ? textOr(action.type) : '';
-  const collection = rawType.indexOf('COLLECT') >= 0 || actionType.indexOf('COLLECT') >= 0 ||
-    rawType.indexOf('FAVORITE') >= 0 || actionType.indexOf('FAVORITE') >= 0;
-  let actionText: string = collection ? '收藏了你的动态' : '有新消息';
+  let actionText: string = '有新消息';
   if (rawType.indexOf('CURIOSITY_MENTION_ME_ANSWER') >= 0) {
     actionText = '在问题下提到了你';
   } else if (rawType.indexOf('AVATAR_GREET') >= 0 || actionType === 'AVATAR_GREET') {
@@ -416,7 +458,7 @@ export function toNoticeUi(notice: ApiNotification): NoticeUi {
     text = textOr(notice.target.content);
   }
 
-  const likeNotice: boolean = collection || rawType.indexOf('LIKE') >= 0 || actionType.indexOf('LIKE') >= 0 || actionText.indexOf('赞') >= 0;
+  const likeNotice: boolean = rawType.indexOf('LIKE') >= 0 || actionType.indexOf('LIKE') >= 0 || actionText.indexOf('赞') >= 0;
   const followNotice: boolean = rawType.indexOf('FOLLOW') >= 0 || actionType.indexOf('FOLLOW') >= 0 || actionText.indexOf('关注') >= 0;
   const commentNotice: boolean = rawType.indexOf('COMMENT') >= 0 || rawType.indexOf('REPLY') >= 0 ||
     rawType.indexOf('REPOST') >= 0 || actionType.indexOf('COMMENT') >= 0 || actionType.indexOf('REPLY') >= 0 ||

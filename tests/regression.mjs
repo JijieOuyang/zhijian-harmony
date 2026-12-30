@@ -19,7 +19,7 @@ function method(text, name) {
 const names = [
   'loadFeed', 'stopPolling', 'switchLoginMode', 'isValidPhone', 'loginBySms', 'sendSms', 'stopSmsTimer',
   'syncSmsTimer', 'createSessionAndPoll', 'schedulePoll', 'checkLogin', 'startQrLogin',
-  'stopStoryTimer', 'restartStoryTimer', 'openStorySheet', 'closeStorySheet', 'onPageHide', 'onPageShow',
+  'resetStoryFlight', 'openStorySheet', 'closeStorySheet', 'onPageHide', 'onPageShow',
   'barScrolling','setShowStories','setAutoHideBar','loadStories','postCountText','postCountHint',
   'loadMyPosts','profilePage','loadMoreMyPosts','loadUserPosts','nearProfileEnd','localPhone',
   'schedulePaging','canPage','cancelPaging','trackCursor','myUsername','resetBar','filteredBookmarks',
@@ -47,7 +47,7 @@ function fixture() {
     showStories:true, loadActiveStoryComments(){}, storiesSeq:0, profileLoaded:true,
     phoneNumber: '13800000000', smsSending: false, smsLoginBusy: false, pageActive: true,
     blurInput() {}, toast() {}, feed: [], feedSource: { setItems(items) { this.items = items; } },
-    feedCursor: null, sessionEpoch: 1, storyTimer: -1, storyStartTimer: -1, storySheetMode: '',
+    feedCursor: null, sessionEpoch: 1, storyFlight: 0, storySheetMode: '',
     storyOpen: false, activeStory: () => ({ id: 'story' }), markActiveStoryRead() {},
     refreshDelay: -1, resetFeedHeader() {}, updateSystemBars() {}
   });
@@ -169,23 +169,23 @@ test('switching back restores position without a request, second tap refreshes',
   assert.equal(page.feedRefreshing,true);
 });
 
-test('story sheet and background pause progression and resume remaining time', () => {
+test('story stays open across sheet, background and idle time', () => {
   const { page, advance } = fixture();
   let next = 0;
   Object.assign(page,{ storyOpen:true, storyViewerStories:[{}], nextStory:()=>next++ });
-  page.restartStoryTimer();
+  page.markActiveStoryRead();
   advance(2000);
   page.openStorySheet();
   advance(7000);
-  assert.equal(page.storyProgress,0.4);
+  assert.equal(page.storyOpen,true);
   page.closeStorySheet();
   page.onPageHide();
   advance(7000);
   page.onPageShow();
   advance(2900);
   assert.equal(next,0);
-  advance(100);
-  assert.equal(next,1);
+  advance(60000);
+  assert.equal(next,0);
 });
 
 const normal = source('model/Normalize.ets').split("from '../util/TimeUtil';")[1].replaceAll('export ', '');
@@ -196,10 +196,10 @@ const detailMethods = [
   'refreshUnread','filteredNotices','loadNotifications','loadDiscover','reloadComments','loadMoreComments','selectCommentOrder','sortedComments',
   'openSharedLink',
   'commentType','submitComment','loadDetail','webAddress','openWeb','toggleBookmark','bookmarkPhotos','isSaved','saveSearches',
-  'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
+  'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','nextVideoSource','retryVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
 ];
 const real = stripTypeScriptTypes(normal + webTools + postFactories + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
-  '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, toCommentUi, toNoticeUi, toPostUi, compactBody, isWebAddress })');
+  '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, mediaSite, pageCard, commentPieces, toTopicUi, toUserUi, toCommentUi, toNoticeUi, toPostUi, compactBody, isWebAddress })');
 function detailFixture() {
   const api = {}, frames = [], calls = [], writes = new Map();
   const env = runInNewContext(real, {
@@ -350,12 +350,13 @@ test('web links navigate directly and never include tracking parameters or enter
   assert.deepEqual(calls,['a','b','c','d']);
   assert.equal(writes.size,0);
 });
-test('video metadata and collection notices keep their action',()=>{
+test('video metadata and likes exclude collections',()=>{
   const {env}=detailFixture();
   const video=env.toPostUi({id:'v',video:{image:{picUrl:'cover'}}});
   assert.equal(video.hasVideo,true);
   assert.equal(video.videoCover,'cover');
-  assert.equal(env.toNoticeUi({type:'COLLECT'}).kind,'like');
+  assert.equal(env.toNoticeUi({type:'COLLECT'}).kind,'other');
+  assert.equal(env.toNoticeUi({type:'LIKE'}).kind,'like');
 });
 test('single item updates notify only matching lazy rows',()=>{
   const data=index.slice(index.indexOf('class PostDataSource'),index.indexOf('@Entry'));
@@ -408,17 +409,16 @@ test('slow story list cannot lock feed refresh or trigger duplicate feed request
   assert.equal(page.feedRefreshing,false);
   resolve();
 });
-test('manual story navigation resets progress and resumes one timer',()=>{
+test('manual story navigation never starts an auto-dismiss timer',()=>{
   const {page,jobs,advance}=fixture();
   delete page.activeStory;
   Object.assign(page,{storyOpen:true,storyViewerStories:[{id:'first'},{id:'second'},{id:'third'}],storyIndex:0});
-  page.restartStoryTimer(); advance(1800); page.nextStory();
+  page.markActiveStoryRead(); advance(1800); page.nextStory();
   assert.equal(page.activeStory().id,'second');
-  assert.equal(page.storyProgress,0);
-  assert.equal(jobs.size,1);
+  assert.equal(jobs.size,0);
   page.prevStory();assert.equal(page.storyIndex,0);page.changeStory(2);
   page.changeStory(3);assert.equal(page.storyIndex,2);
-  page.stopStoryTimer();assert.equal(jobs.size,0);
+  page.nextStory();advance(60000);assert.equal(jobs.size,0);assert.equal(page.storyOpen,true);
 });
 test('interrupted image transition cannot leave an input shield or close a later preview',()=>{
   const {page}=fixture();
@@ -857,4 +857,58 @@ test('评论：切换排序失败时保留旧列表、游标和选中状态',asy
   assert.equal(page.commentCursor,'old');
   assert.equal(page.detailComments[0].id,'keep');
   assert.equal(page.sortingComments,false);
+});
+
+test('长链接、播客封面和标题来源，拒绝非 https 封面',()=>{
+  const {env}=detailFixture();
+  const address='https://www.xiaoyuzhoufm.com/episode/123';
+  const card=env.pageCard(address,'<meta property="og:title" content="A &amp; B"><meta content="https://cdn.example.org/a.jpg" property="og:image">');
+  assert.equal(card.label,'A & B');assert.equal(card.source,'播客');
+  assert.equal(card.cover,'https://cdn.example.org/a.jpg');
+  assert.equal(env.mediaSite('https://music.163.com/song?id=1'),'音乐');
+  assert.equal(env.mediaSite('https://music.163.com.evil.example'),'');
+  assert.equal(env.pageCard(address,'<meta property="og:image" content="file:///x">').cover,'');
+  const p=env.toPostUi({content:address,urlsInText:[{url:address,title:'标题',coverUrl:'//cdn.example.org/a.jpg'}]});
+  assert.equal(p.linkImage,card.cover);assert.equal(p.linkTitle,'标题');
+});
+test('评论及回复提及绑定真实账号，保留带空格昵称，排除邮箱',()=>{
+  const {env}=detailFixture();
+  const c=env.toCommentUi({content:'你好 @小 蓝，email@example.org @abc',mentionUsers:[{screenName:'小 蓝',username:'real'}],
+    replies:[{id:'r',content:'@女孩',targetUsers:[{id:'target',screenName:'女孩'}]}]});
+  const pieces=env.commentPieces(c.content,c.mentions);
+  assert.equal(pieces.map(p=>p.value).join(''),c.content);
+  assert.equal(pieces.filter(p=>p.mention).length,2);
+  assert.equal(pieces[1].username,'real');
+  assert.equal(c.replies[0].mentions[0].username,'target');
+});
+test('原动态的头像、互动数和封面独立于转发者',()=>{
+  const {env,page}=detailFixture();
+  const p=env.toPostUi({likeCount:99,user:{profileImageUrl:'other'},target:{id:'p',likeCount:0,commentCount:8,repostCount:2,
+    user:{profileImageUrl:'orig'},linkInfo:{url:'https://a.org',imageUrl:'https://a.org/image'}}});
+  assert.deepEqual([p.targetAvatarUrl,p.targetLikeCount,p.targetCommentCount,p.targetRepostCount],['orig',0,8,2]);
+  assert.equal(page.postBody(p,true).links[0].cover,'https://a.org/image');
+});
+test('圈子和个人资料读取公开字段，缺失字段留空',()=>{
+  const {env}=detailFixture();
+  const topic=env.toTopicUi({id:'t',content:'摄影',intro:'简介',squarePicture:{picUrl:'https://example.org/icon'},subscribersCount:700});
+  assert.deepEqual([topic.briefIntro,topic.followersCount,topic.picture],['简介',700,'https://example.org/icon']);
+  const u=env.toUserUi({id:'u',city:'武汉',createdAt:'2023-11-02T10:00:00Z',verifyMessage:'摄影师'});
+  assert.deepEqual([u.location,u.joined,u.verifiedText],['武汉','2023.11','摄影师']);
+  assert.equal(env.toUserUi({}).joined,'');
+});
+test('视频依次尝试多个不同地址，失败后更新一次详情，再失败允许手工重试',async()=>{
+  const {env,page,api}=detailFixture();
+  page.videoRequest=0;
+  const p=env.toPostUi({id:'p',video:{mp4Url:'//example.org/a.mp4',playUrl:'https://example.org/a.mp4',hlsUrl:'https://example.org/b.m3u8'}});
+  assert.equal(p.videoSources.length,2);
+  let refreshed=0;
+  api.getPostDetail=async id=>{refreshed++;return {id,videoUrl:'https://example.org/fresh.mp4'}};
+  await page.previewVideo(p);
+  assert.equal(page.videoSource,'https://example.org/a.mp4');
+  await page.nextVideoSource();assert.equal(page.videoSource,'https://example.org/b.m3u8');
+  await page.nextVideoSource();assert.equal(page.videoSource,'https://example.org/fresh.mp4');
+  await page.nextVideoSource();assert.match(page.videoError,/无法播放/);
+  assert.equal(refreshed,1);page.retryVideo();
+  assert.equal(page.videoSource,'https://example.org/a.mp4');
+  page.closeVideo();assert.equal(page.videoSource,'');
 });

@@ -12,7 +12,7 @@
 | --- | --- |
 | 应用名称 | 枝间 |
 | 包名 | `com.jiaxuanrushi.zhijian` |
-| 版本 | `1.4.10` · `1004010` |
+| 版本 | `1.4.11` · `1004011` |
 | 平台 | HarmonyOS NEXT · API 26 |
 | 调试包 | `entry-default-unsigned.hap` |
 
@@ -25,6 +25,14 @@
 > 公开分发或上架应用商店前，请自行确认第三方平台授权、商标、备案与内容合规要求；由此产生的账号、法律风险由使用者自行承担。
 
 ---
+
+## 更新日志 · v1.4.11
+
+- 状态改为手动翻页，切换作者时头像从上方移到作者栏。主页的动态、相册和收藏可横滑切换。
+- 单图隐藏选图条，长图按屏宽从顶部阅读。全局使用清透材质，通知中的点赞单独显示。
+- 评论支持点按 @ 用户。动态链接展示标题与封面，转发卡片显示原作者和互动数。
+- 视频支持换源、刷新地址和打开原帖。圈子和主页补充公开资料。
+- [详细更新日志及验证范围](CHANGELOG.md#v1411--2026-12-30)
 
 ## 更新日志 · v1.4.10
 
@@ -177,21 +185,21 @@ eplyToCommentId）。
 | 模块 | 功能 | 对应接口 |
 | --- | --- | --- |
 | 登录 | 扫码登录（生成二维码、轮询确认）与手机号验证码登录（服务端受理后倒计时 60 秒、登录后保存 token）、401 自动刷新 | `POST /sessions.create`、`GET /sessions.wait_for_confirmation`、`POST https://web-api.okjike.com/api/graphql`（GetSmsCode、MixLoginWithPhone）、`POST /app_auth_tokens.refresh` |
-| 状态（Story） | 关注页顶部居中显示**关注人状态玻璃条**：圆形头像 + 下方 ID（「我的状态」入口带头像与主题色加号），关注的人按最近更新时间倒序排列；同一用户多条状态时在头像右下显示张数；点击头像时整块头部玻璃面板用官方 `geometryTransition` 原位放大为状态界面（模糊度沿用头部玻璃），返回时缩回原位；顶部保留全部好友头像可随时切换；同一用户多条按最新在前显示分段进度条，5 秒自动切换、横滑或点按左右半屏切换，点 ✕ 或系统返回收回原位；自动调 `/1.0/stories/read` 标记已读；自己的「我的状态」打开系统图库选图，预览页可填 140 字文字，发布时取七牛上传凭证 → multipart 直传七牛 → 调 `stories/add` 发布 | `GET /1.0/stories/followingFeed`、`GET /1.0/stories/listUserStories?username=`、`POST /1.0/stories/read`、`POST /1.0/stories/add`、`GET https://upload.ruguoapp.com/token?bucket=jike&uploadType=PIC`、`POST https://upload.qiniup.com` |
+| 状态（Story） | 点头像打开状态，使用白色文字与深色背景。点击顶部用户切换作者，点图片两侧或横滑手动翻页。可双击点赞、查看评论和浏览数。 | `GET /1.0/stories/followingFeed`、`GET /1.0/stories/listUserStories?username=`、`POST /1.0/stories/read`、`POST /1.0/stories/add`、`GET https://upload.ruguoapp.com/token?bucket=jike&uploadType=PIC`、`POST https://upload.qiniup.com` |
 | 关注 | 关注动态流、上滑加载更多；**页面内刷新按钮已移除**，从其他页切回时保留阅读位置，再点「关注」回顶刷新（刷新/加载更多失败保留已有内容并提示，分页按 id 去重） | `POST /1.0/personalUpdate/followingUpdates` |
 | 详情 | 单条动态详情；顶部只保留独立圆形返回玻璃块（已移除「动态详情」标题板块）；以覆盖层打开并保活主界面，返回时回到来源 Tab 与原滚动位置；写评论输入框与发送按钮固定在最下方并适配键盘缩放（`KeyboardAvoidMode.RESIZE`），评论区紧跟动态卡片，Scroll 顶对齐避免短内容中部留白；转发图标可点开转发二级界面 | `GET /1.0/originalPosts/get?id=` |
-| 话题 | 动态卡片、详情页中的 `#话题` 以及「发现」页的常用与推荐话题都可点击进入话题页；独立圆形返回按钮 + 话题名玻璃标题条 +「最新动态」；只看该话题最新的相关动态，上滑自动分页加载（按 `lastId` 续页、按 id 去重）；从关注/发现进入话题返回原列表，从话题点开动态返回话题，从动态点话题再返回详情 | `POST /1.0/topics/tabs/square/feed` |
+| 话题 | 展示圈子图标、简介、关注信息与最新动态。可展开简介、分页阅读，资料加载失败仍可浏览动态。 | `POST /1.0/topics/tabs/square/feed` |
 | 互动 | 点赞 / 取消点赞：卡片与详情页都用线条心形图标 + 数量，点后图标和数字变红；**乐观更新 + 单条互斥**，失败只回滚点赞字段并同步关注流/发现/话题/搜索/我的动态/详情；评论、转发也用线条图标 | `POST /1.0/originalPosts/like`、`/unlike` |
 | 转发 | 转发二级界面：关注流卡片与详情页的转发图标可点击，全屏覆盖层从底部滑入并保留来源页面；**已移除顶部标题/返回板块**，原动态内容预览放在最上方，配文输入框紧挨着放在原内容下方（可不填，2000 字计数），底部只保留「取消 / 转发」两个按钮（取消/系统返回如有草稿弹窗确认；键盘弹起时页面缩放、按钮停在键盘上方）；发送调用 `POST /1.0/reposts/add`（body：`{ content, syncComment: false, targetId, targetType }`，转发动态时 `targetType=REPOST`），成功后本地转发数 +1 并同步各列表/详情 | `POST /1.0/reposts/add` |
 | 评论 | 按「最新」或「最赞」查看评论。评论列表（每条评论左侧显示评论者头像，接口无头像时回退首字母圆底）、加载更多（防重复、按 id 去重）、发评论（输入框回车发送并收起键盘）、**评论点赞/取消点赞**（按评论 id 乐观更新 + 单条互斥 + 失败回滚） | `POST /1.0/comments/listPrimary`、`POST /1.0/comments/add`、`POST /1.0/comments/like`、`POST /1.0/comments/unlike`（body：`{ targetType: "ORIGINAL_POST", id: commentId }`） |
 | 发帖 | 底栏「＋」打开发布页，支持文字、最多 9 张图片和圈子选择。草稿保留文字和所选圈子，不保留图片。 | `POST /1.0/originalPosts/create` |
 | 发现 | 底栏原「搜索」改为「发现」：调用动态广场推荐流，过滤掉公告类内容后由客户端随机洗牌，展示来自不同圈子/板块的随机内容；顶部优先展示常发圈子，剩余位置由推荐话题补齐，点按进入话题页，下拉刷新重新获取并洗牌，空列表可点「重新加载」，上滑分页加载；数据即时同步点赞状态 | `POST /1.0/recommendFeed/list` |
 | 搜索 | 从发现页顶部或右下角主题色圆形搜索按钮进入，按综合、动态、用户和圈子切换。综合结果缺少圈子时另行补查。 | `POST /1.0/search/integrate`、`POST /1.0/users/topics/search` |
-| 通知 | 消息页精简为「点赞」「提到你」两个分类切换：点赞归入赞了动态/评论；评论、回复、提到归入「提到你」；关注/打招呼等不再混入。去掉顶部「通知」标题和「刷新」按钮，消息改为扁平行 + 细横线分隔（无卡片/圆角板块）；**点赞消息下方展示被点赞动态的缩略图 + 部分文字**（`referenceItem.referenceImageUrl` 作缩略图，无图动态用引号占位块 + 最多两行文字截断）；**评论 / 回复 / 提到等「提到你」消息也增加相关动态预览**（`referenceItem.content` 显示原动态正文，评论/提及类接口通常不返回缩略图，使用引号占位块，并在预览上方标「原动态」）；保留触发者头像/昵称、中文动作、评论内容、多用户「等 N 人」与上滑加载更多；切到通知 Tab 时静默刷新并保留已有数据直到新数据返回 | `POST /1.0/notifications/list`、`GET /1.0/notifications/unread` |
-| 我的 | 查看本人资料（头像、昵称、@即刻号、简介、关注/粉丝/动态数），支持「我的动态 / 相册 / 收藏」三栏切换。「我的动态」首屏加载 20 条，进入主页后自动串行续页，离开后暂停。在末页按去重后的实际可见内容显示数量。访客页标明本机记录时间；**置顶动态**（接口 `pinned.personalUpdate === true`）在卡片时间左侧显示主题色「置顶」小胶囊，详情页作者行同样显示；`usernameSet=false` 或 username 是 UUID/纯数字等原始 ID 时不展示原始号码，显示「未设置个人账号标识」 | `GET /1.0/users/profile?username=`、`POST /1.0/personalUpdate/single` |
-| 设置 | 主题配色、深浅色模式（跟随系统/浅色/深色）、玻璃强度（清透/标准/浓厚）、显示状态板块、滑动时收起底栏、页面切换动画开关、重置默认设置、**退出登录**（带确认弹窗）、关于；入口在「我」页右上角，设置项用 `preferences('jike_settings')` 持久化，重启后仍生效 | 无（本地设置，`@kit.ArkData` preferences） |
-| 图片预览 | 点开缩略图后左右滑动切图，双击或双指缩放，放大后单指拖动。原比例下可下滑关闭，也可点击或用系统返回关闭。 | ArkUI `Swiper`、组合手势与缩放动画 |
-| 视觉 | 关注页顶部为可随滚动收起的好友状态栏，底部为悬浮导航栏与主题色发布按钮。支持明暗主题、玻璃强度与过渡动画设置。 | `uiMaterial.ImmersiveMaterial`、`backgroundEffect`、`geometryTransition` |
+| 通知 | 按全部、评论、点赞、@我的、关注分类。客户端收藏仅在个人主页查看。 | `POST /1.0/notifications/list`、`GET /1.0/notifications/unread` |
+| 我的 | 查看本人资料（头像、昵称、@即刻号、简介、关注/粉丝/动态数），显示公开的认证、城市与加入年月。可点按或横滑切换「动态 / 相册 / 收藏」。「动态」首屏加载 20 条，进入主页后自动串行续页，离开后暂停。在末页按去重后的实际可见内容显示数量。访客页标明本机记录时间；**置顶动态**（接口 `pinned.personalUpdate === true`）在卡片时间左侧显示主题色「置顶」小胶囊，详情页作者行同样显示；`usernameSet=false` 或 username 是 UUID/纯数字等原始 ID 时不展示原始号码，显示「未设置个人账号标识」 | `GET /1.0/users/profile?username=`、`POST /1.0/personalUpdate/single` |
+| 设置 | 主题配色、深浅色模式（跟随系统/浅色/深色）、显示状态板块、滑动时收起底栏、页面切换动画开关、重置默认设置、**退出登录**（带确认弹窗）、关于；入口在「我」页右上角，设置项用 `preferences('jike_settings')` 持久化，重启后仍生效 | 无（本地设置，`@kit.ArkData` preferences） |
+| 图片预览 | 单图隐藏选图条。多图可横滑和点选缩略图。长图从顶部按屏宽阅读，滚回顶部可下拉关闭。支持双击、捏合、系统返回。 | ArkUI `Swiper`、组合手势与缩放动画 |
+| 视觉 | 关注页顶部为可随滚动收起的好友状态栏，底部为悬浮导航栏与主题色发布按钮。统一使用清透玻璃，支持明暗主题与过渡动画设置。 | `uiMaterial.ImmersiveMaterial`、`backgroundEffect`、`geometryTransition` |
 
 `JikeApi` 里还预留了这些未接到界面上的方法，方便继续扩展：
 
@@ -277,7 +285,7 @@ zhijian-harmony/
 
 ## 五、编译、签名与预览
 
-> v1.4.10 可使用 DevEco Studio 自带的 Hvigor 构建，再通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
+> v1.4.11 可使用 DevEco Studio 自带的 Hvigor 构建，再通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
 
 ### 1. 编译
 

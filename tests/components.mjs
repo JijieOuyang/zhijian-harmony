@@ -37,20 +37,18 @@ test('图标：扫描各页面的系统符号，安装 SDK 时逐项比对系统
   t.diagnostic('已核对系统图标数 ' + symbols.size);
 });
 
-test('材质：默认与重置都选择最高档，应用和演示页保留三档', () => {
-  for (const source of [main, preview]) {
-    assert.match(source, /glassLevel: number = 2/);
-    assert.match(source, /this\.glassLevel = 2;/);
-    for (const level of ['ULTRA_THIN', 'REGULAR', 'ULTRA_THICK']) assert.ok(source.includes('ImmersiveStyle.' + level));
-    assert.match(source, /interactive: true,\s*lightEffect: \{ color: Color\.White \}/);
-    assert.match(source, /uiMaterial\.isImmersiveMaterialSupported\(\)/);
+test('材质：正式页和演示页仅使用清透、光感和薄模糊',()=>{
+  for(const source of [main, preview]){
+    assert.doesNotMatch(source,/glassLevel|glass_intensity_v2|玻璃强度|ImmersiveStyle\.(REGULAR|ULTRA_THICK)/);
+    assert.match(source,/ImmersiveStyle\.ULTRA_THIN/);
+    assert.match(source,/BlurStyle\.COMPONENT_THIN/);
+    assert.match(source,/interactive: true,\s*lightEffect: \{ color: Color\.White \}/);
+    assert.match(source,/uiMaterial\.isImmersiveMaterialSupported\(\)/);
   }
-  assert.match(main, /get\('glass_intensity_v2', 2\)/);
-  assert.match(main, /persistSetting\('glass_intensity_v2', level\)/);
 });
 
-test('控制项：登录、外观和材质使用胶囊按钮，网页工具栏跟随主界面材质和背景', () => {
-  for (const label of ['扫码登录','手机号登录','跟随系统','浅色','深色','清透','标准','浓厚']) {
+test('控制项：登录和外观使用胶囊按钮，网页工具栏跟随主界面材质和背景', () => {
+  for (const label of ['扫码登录','手机号登录','跟随系统','浅色','深色']) {
     assert.ok(main.includes("Button('" + label + "', { type: ButtonType.Capsule })"), label);
   }
   assert.match(main, /surfaceColor: this\.pageBg\(\)/);

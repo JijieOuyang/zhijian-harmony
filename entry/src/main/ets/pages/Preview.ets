@@ -5,8 +5,8 @@
  * 仅用于查看界面样式；正式功能请运行 pages/Index（扫码登录后使用真实数据）。
  *
  * 视觉：中性浅灰白背景 + HarmonyOS 26（API 26）「沉浸光感」系统材质
- *       （uiMaterial.ImmersiveMaterial：ULTRA_THIN / REGULAR / ULTRA_THICK + 白色提亮 + 阴影）
- *       + 悬浮顶栏 / 悬浮底栏 + 卡片厚模糊玻璃；低版本回退为白底 + BlurStyle.COMPONENT_THICK。
+ *       （uiMaterial.ImmersiveMaterial：ULTRA_THIN + 白色提亮 + 阴影）
+ *       + 悬浮顶栏 / 悬浮底栏 + 卡片清透玻璃；低版本回退为白底 + BlurStyle.COMPONENT_THIN。
  * 动效：页面切换（登录/主界面/详情/发动态）转场、Tab 切换淡入上滑、Tab 指示条过渡。
  */
 import { AccentPicker, paletteFor } from './Brand';
@@ -68,7 +68,6 @@ struct PreviewPage {
   // 设置（预览页用本地状态演示交互；正式 App 在 EntryAbility 里持久化）
   @State themeMode: string = 'system'; // system / light / dark
   @State accentStyle: string = 'forest';
-  @State glassLevel: number = 2;       // 0 清透 / 1 标准 / 2 浓厚
   @State animEnabled: boolean = true;
   @State systemDark: boolean = false;
   @State settingsOpen: boolean = false;
@@ -145,19 +144,16 @@ struct PreviewPage {
   }
   private cardBg(): string {
     const d: boolean = this.darkNow();
-    if (this.glassLevel === 0) { return d ? '#591C1C1E' : '#59FFFFFF'; }
-    if (this.glassLevel === 2) { return d ? '#991C1C1E' : '#99FFFFFF'; }
-    return d ? '#731C1C1E' : '#73FFFFFF';
+    return d ? '#591C1C1E' : '#59FFFFFF';
   }
 
   private cardBlur(): BlurStyle {
-    if (this.glassLevel === 0) { return BlurStyle.COMPONENT_THICK; }
-    return BlurStyle.COMPONENT_ULTRA_THICK;
+    return BlurStyle.COMPONENT_THIN;
   }
 
   private cardBorder(): string {
     if (this.darkNow()) {
-      return this.glassLevel === 2 ? '#66FFFFFF' : (this.glassLevel === 0 ? '#2EFFFFFF' : '#47FFFFFF');
+      return '#2EFFFFFF';
     }
     return '#FFFFFFFF';
   }
@@ -168,9 +164,7 @@ struct PreviewPage {
 
   private barBg(): string {
     const d: boolean = this.darkNow();
-    if (this.glassLevel === 0) { return d ? '#331C1C1E' : '#33F4F6FA'; }
-    if (this.glassLevel === 2) { return d ? '#661C1C1E' : '#66EEF1F6'; }
-    return d ? '#4D1C1C1E' : '#4DF1F3F8';
+    return d ? '#331C1C1E' : '#33F4F6FA';
   }
 
   private barBorder(): string {
@@ -179,9 +173,7 @@ struct PreviewPage {
 
   private panelBg(): string {
     const d: boolean = this.darkNow();
-    if (this.glassLevel === 0) { return d ? '#4D1C1C1E' : '#4DF6F7FA'; }
-    if (this.glassLevel === 2) { return d ? '#8C1C1C1E' : '#8CF0F2F7'; }
-    return d ? '#661C1C1E' : '#66F3F5F9';
+    return d ? '#4D1C1C1E' : '#4DF6F7FA';
   }
   private applyTheme(mode: string): void {
     this.themeMode = mode;
@@ -193,15 +185,9 @@ struct PreviewPage {
     this.accentStyle = style;
   }
 
-  private applyGlass(level: number): void {
-    this.glassLevel = level;
-    this.initGlass();
-  }
-
   private resetSettings(): void {
     this.themeMode = 'system';
     this.accentStyle = 'forest';
-    this.glassLevel = 2;
     this.animEnabled = true;
     this.initGlass();
     this.toast('已恢复默认设置（演示）');
@@ -248,14 +234,12 @@ struct PreviewPage {
     if (deviceInfo.sdkApiVersion >= 26 && uiMaterial.isImmersiveMaterialSupported()) {
       this.hasGlass = true;
       const d: boolean = this.darkNow();
-      const barStyle: uiMaterial.ImmersiveStyle = this.glassLevel === 0
-        ? uiMaterial.ImmersiveStyle.ULTRA_THIN
-        : (this.glassLevel === 2 ? uiMaterial.ImmersiveStyle.ULTRA_THICK : uiMaterial.ImmersiveStyle.REGULAR);
+      const barStyle = uiMaterial.ImmersiveStyle.ULTRA_THIN;
       let barTint: string = '#66FFFFFF';
       if (d) {
-        barTint = this.glassLevel === 0 ? '#26000000' : (this.glassLevel === 2 ? '#66000000' : '#40000000');
+        barTint = '#26000000';
       } else {
-        barTint = this.glassLevel === 0 ? '#26FFFFFF' : (this.glassLevel === 2 ? '#66FFFFFF' : '#40FFFFFF');
+        barTint = '#26FFFFFF';
       }
       this.glassBar = new uiMaterial.ImmersiveMaterial({
         style: barStyle,
@@ -1258,26 +1242,6 @@ struct PreviewPage {
           .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
           .alignItems(HorizontalAlign.Start)
 
-          // 玻璃强度
-          Column() {
-            Text('玻璃强度').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111')).width('100%')
-            Text('统一调整悬浮栏、卡片、弹层的模糊与磨砂程度，共三档').fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 4 })
-            Row({ space: 8 }) {
-              this.ChoiceChip('清透', this.glassLevel === 0, 'glass', '0')
-              this.ChoiceChip('标准', this.glassLevel === 1, 'glass', '1')
-              this.ChoiceChip('浓厚', this.glassLevel === 2, 'glass', '2')
-            }
-            .width('100%')
-            .margin({ top: 12 })
-            Text(this.glassHint()).fontSize(11).fontColor(this.tc('#999999')).width('100%').margin({ top: 8 })
-          }
-          .width('100%').padding(14).margin({ top: 10 })
-          .backgroundColor(this.cardBg()).backgroundBlurStyle(this.cardBlur())
-        .linearGradient({ angle: 165, colors: this.darkNow() ? [['#803C3C40', 0.0], ['#4D26262A', 0.5], ['#33161618', 1.0]] : [['#CCFFFFFF', 0.0], ['#66FFFFFF', 0.5], ['#40E3EAF5', 1.0]] })
-          .border({ width: 1.5, color: this.cardBorder() }).borderRadius(16)
-          .shadow({ radius: 20, color: this.cardShadow(), offsetY: 7 })
-          .alignItems(HorizontalAlign.Start)
-
           // 动效
           Row() {
             Column() {
@@ -1310,7 +1274,7 @@ struct PreviewPage {
             .onClick(() => {
               this.resetSettings();
             })
-            Text('默认：跟随系统 · 森林绿配色 · 浓厚玻璃 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
+            Text('默认：跟随系统 · 森林绿配色 · 切换动画开').fontSize(11).fontColor(this.tc('#999999')).width('100%')
             Divider().strokeWidth(0.5).color(this.pc('#E5E5EA', '#3A3A3C')).margin({ top: 12, bottom: 12 })
             Text('关于').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc('#111111')).width('100%')
             Text('枝间 v1.3.1 · 本地界面预览，演示设置不会保存。')
@@ -1365,17 +1329,8 @@ struct PreviewPage {
           this.applyTheme(value);
         } else if (kind === 'accent') {
           this.applyAccent(value);
-        } else if (kind === 'glass') {
-          const level: number = value === '2' ? 2 : (value === '0' ? 0 : 1);
-          this.applyGlass(level);
         }
       })
-  }
-
-  private glassHint(): string {
-    if (this.glassLevel === 0) { return '当前：清透 —— 标准模糊、更通透'; }
-    if (this.glassLevel === 2) { return '当前：浓厚 —— 最强模糊、更重磨砂'; }
-    return '当前：标准 —— 超强模糊 + 半透明磨砂玻璃';
   }
 
   @Builder
@@ -1431,9 +1386,9 @@ struct PreviewPage {
         .width('100%')
         .margin({ top: 16 })
 
-        // 我的动态：两条演示数据，查看排版
+        // 动态：两条演示数据，查看排版
         Row() {
-          Text('我的动态').fontSize(15).fontWeight(FontWeight.Bold)
+          Text('动态').fontSize(15).fontWeight(FontWeight.Bold)
             .fontColor(this.tc('#111111'))
           Blank()
           Text('最近 2 条').fontSize(12).fontColor(this.tc('#999999'))
@@ -1441,7 +1396,7 @@ struct PreviewPage {
         .width('100%')
         .margin({ top: 22, bottom: 8 })
 
-        // 我的动态 1
+        // 动态 1
         Column() {
           Row() {
             this.AvatarImg($r('app.media.avatar_me'), 32)
@@ -1521,7 +1476,7 @@ struct PreviewPage {
           this.detailOpen = true;
         })
 
-        // 我的动态 2
+        // 动态 2
         Column() {
           Row() {
             this.AvatarImg($r('app.media.avatar_me'), 32)
