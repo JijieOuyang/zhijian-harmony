@@ -19,7 +19,7 @@ const names = [
   'dismissTopicPicker','openTopicPicker','searchComposeTopics','selectComposeTopic','clearComposeTopic',
   'saveComposeDraft','clearComposeDraft','rememberRecentTopic','submitPost','pickComposeImages','removeComposeImage',
   'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','bookmarkPhotos','fillSavedPhotos','setStoryAuthor','switchStoryGroup','isSaved','filteredBookmarks',
-  'initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','resetSettings',
+  'confirmPhotoSave','saveLocalProfile','changeProfileField','closeProfileEditor','initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
   'targetTransform','revealPreview','finishPreview','closePreview','longPhotoHeight','recordPhotoSize','applyPreviewPan','commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
   'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
@@ -444,6 +444,7 @@ test('状态评论：同一条状态关闭再打开，旧响应不能结束新�
 });
 test('状态点赞：去重、取消和失败不改计数',async()=>{
   const {page,api}=fixture();
+  page.pendingStoryLikes=new Set();
   let story={id:'s',likeCount:0,liked:false},calls=0;
   page.activeStory=()=>story;
   page.applyStoryUpdate=v=>story=v;
@@ -629,15 +630,26 @@ test('发现：无发帖时使用推荐，首次发帖后立刻靠前，切换�
   page.recentTopics=[];
   assert.equal(page.recommendedTopics()[0].id,'0');
 });
-test('个人主页：三列相册末行保留空位，预览序号与原图对应',()=>{
+test('个人主页：相册末行均分余量，预览序号与原图对应',()=>{
   const {page}=fixture();
   page.myPosts=[{imageUrls:['a','b','','c','d'],thumbnailUrls:['x','y','z','w']}];
   const rows=page.albumRows();
   assert.equal(rows.length,2);
-  assert.equal(rows[0].thumbs.join(''),'xyw');
-  assert.equal(rows[1].first,3);
-  assert.equal(rows[1].images[0],'d');
-  assert.equal(rows[1].thumbs[0],'d');
+  assert.equal(rows[0].thumbs.join(''),'xy');
+  assert.equal(rows[1].first,2);
+  assert.equal(rows[1].images.join(''),'cd');
+  assert.equal(rows[1].thumbs.join(''),'wd');
+  for(let count=1;count<=35;count++){
+    const urls=Array.from({length:count},(_,i)=>String(i+1));
+    page.myPosts=[{imageUrls:urls,thumbnailUrls:[]}];
+    let i=0;
+    for(const row of page.albumRows()){
+      assert.equal(row.first,i);
+      assert.ok(row.images.length<=3 && (count===1||row.images.length>=2));
+      for(const uri of row.images)assert.equal(uri,urls[i++]);
+    }
+    assert.equal(i,count);
+  }
 });
 test('个人主页：切换三栏收起键盘、重置查询、不跳转，重复点击不重置',()=>{
   const {page}=fixture();
@@ -840,4 +852,40 @@ test('主页与通知：支持横滑，仅显示点赞',()=>{
   assert.match(method('MeView'),/this.selectMeSection/);
   assert.doesNotMatch(src,/赞和收藏|我的动态|玻璃强度/);
   assert.match(method('NoticeView'),/NoticeTabItem\('点赞', 'like'\)/);
+});
+
+test('长按照片仅明确选择保存后调用系统相册，重复长按及跨账号确认无效',async()=>{
+  const {page}=fixture();
+  const saves=[];
+  let confirm;
+  Object.assign(page,{sessionEpoch:1,tc:x=>x,accentInk:()=>'',savePreviewImage:url=>saves.push(url),
+    getUIContext:()=>({getPromptAction:()=>({showDialog:()=>new Promise(resolve=>{confirm=resolve})})})});
+  const first=page.confirmPhotoSave('a');await page.confirmPhotoSave('b');
+  confirm({index:0});await first;assert.equal(saves.length,0);
+  const second=page.confirmPhotoSave('c');confirm({index:1});await second;
+  const third=page.confirmPhotoSave('d');page.sessionEpoch++;confirm({index:1});await third;
+  assert.deepEqual(saves,['c']);
+});
+test('本机资料编辑与隐藏项独立保存，写入失败回滚展示开关',async()=>{
+  const {page}=fixture();
+  const saved=new Map();
+  Object.assign(page,{profileDraft:[' A ','','武汉','摄影'],profileEditor:true,hiddenProfile:[],
+    composePrefs:{put:(k,v)=>saved.set(k,v),flush:async()=>{}}});
+  await page.saveLocalProfile();
+  assert.equal(page.profileEditor,false);
+  assert.equal(saved.get('profile_local_v1')[0],'A');
+  await page.changeProfileField('所在地',false);
+  assert.deepEqual([...saved.get('profile_hidden_v1')],['所在地']);
+  page.composePrefs.flush=async()=>{throw Error('disk')};
+  await page.changeProfileField('所在地',true);
+  assert.deepEqual([...page.hiddenProfile],['所在地']);
+});
+
+test('提及卡片：正文与评论共用头像、昵称、主题底色和点击跳转',()=>{
+  const chip=method('MentionChip');
+  assert.match(chip,/ContainerSpan\(\)/);
+  assert.match(chip,/ImageSpan\(piece.avatar\)/);
+  assert.match(chip,/textBackgroundStyle/);
+  assert.ok(chip.split('this.visitMention(piece)').length >= 4);
+  for(const view of ['CommentText','CompactText'])assert.match(method(view),/this\.MentionChip\(piece\)/);
 });

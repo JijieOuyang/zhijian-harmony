@@ -110,6 +110,9 @@ export interface ApiPostPinned {
 }
 
 export interface ApiPost {
+  mentionUsers?: ApiUser[] | null;
+  mentionedUsers?: ApiUser[] | null;
+  mentions?: ApiUser[] | null;
   id?: string;
   type?: string;
   content?: string;
@@ -191,6 +194,8 @@ export interface ApiNotification {
 /* ------------------------------------------------------------------ */
 
 export interface PostUi {
+  mentions?: Mention[];
+  targetMentions?: Mention[];
   id: string;
   type: string;
   content: string;
@@ -277,6 +282,7 @@ export interface TopicUi {
 }
 
 export interface Mention {
+  avatar?: string;
   name: string;
   username: string;
 }

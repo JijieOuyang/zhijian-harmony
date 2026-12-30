@@ -801,14 +801,27 @@ test('底栏：只在切换页面时触发五段回弹和指南针旋转，关�
       assert.equal(frames.reduce((n,f)=>n+f.duration,0),530);
       assert.deepEqual(Array.from(frames,f=>{
         f.event();
-        return [page.tabPulse,page.tabOrbit,page.tabSpark];
-      }),[[-0.32,-18,0],[1,306,1],[-0.52,382,0.4],[0.24,353,0],[0,360,0]]);
+        assert.equal(page.tabPulses[0],0);
+        return [page.tabPulses[1],page.tabOrbit];
+      }),[[-0.32,-18],[1,306],[-0.52,382],[0.24,353],[0,360]]);
     }})});
   page.switchTab(1);page.switchTab(1);
   assert.equal(runs,1);
   page.animEnabled=false;page.feed=[{}];page.storiesLoaded=true;page.switchTab(0);
   assert.equal(runs,1);
-  assert.deepEqual([page.tabPulse,page.tabOrbit,page.tabSpark],[0,0,0]);
+  assert.deepEqual([...page.tabPulses],[0,0,0,0]);
+  page.animEnabled=true;
+  for(const index of [2,3]){
+    page.activeTab=index;
+    page.getUIContext=()=>({keyframeAnimateTo(_,frames){
+      for (const frame of frames){
+        frame.event();
+        assert.equal(page.tabOrbit,0);
+        assert.ok(page.tabPulses.every((n,i)=>i===index||n===0));
+      }
+    }});
+    page.animateSelectedTab();
+  }
 });
 
 test('评论：按原始时间和点赞数排序，保留回复、不打乱源数据、无时间排后',()=>{
@@ -911,4 +924,26 @@ test('视频依次尝试多个不同地址，失败后更新一次详情，再�
   assert.equal(refreshed,1);page.retryVideo();
   assert.equal(page.videoSource,'https://example.org/a.mp4');
   page.closeVideo();assert.equal(page.videoSource,'');
+});
+
+test('动态和引用分别保留提及头像及账号，不把邮箱当作提及',()=>{
+  const {env,page}=detailFixture();
+  const post=env.toPostUi({content:'你好 @alice！email@example.com',
+    mentionUsers:[{username:'alice',screenName:'小 蓝',profileImageUrl:'https://example.com/a.jpg'}],
+    target:{content:'@小 蓝',mentionedUsers:[{username:'bob',screenName:'小 蓝',avatarImage:{picUrl:'https://example.com/b.jpg'}}]}});
+  for (const quoted of [false,true]) {
+    const body=page.postBody(post,quoted);
+    const found=env.commentPieces(body.text,body.mentions).filter(x=>x.mention);
+    assert.equal(found.length,1);
+    assert.equal(found[0].value,'@小 蓝');
+    assert.equal(found[0].username,quoted?'bob':'alice');
+    assert.equal(found[0].avatar,quoted?'https://example.com/b.jpg':'https://example.com/a.jpg');
+  }
+  assert.equal(post.content,'你好 @alice！email@example.com');
+});
+test('正文提及同名不绑定错误账号或头像，缺资料时保留链接',()=>{
+  const {env}=detailFixture();
+  const pieces=env.commentPieces('@阿蓝 @小白',[{name:'阿蓝',username:'a',avatar:'A'},{name:'阿蓝',username:'b',avatar:'B'}]);
+  assert.equal(pieces.filter(p=>p.mention).length,2);
+  assert.ok(pieces.every(p=>!p.username&&!p.avatar));
 });

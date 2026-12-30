@@ -1,4 +1,4 @@
-export const PROJECT_ADDRESS: string = 'https://github.com/jiaxuanrushi/zhijian-harmony';
+export const PROJECT_ADDRESS: string = 'https://github.com/JijieOuyang/zhijian-harmony';
 
 export interface WebLink {
   address: string;
@@ -8,6 +8,7 @@ export interface WebLink {
 }
 
 export interface CompactBody {
+  mentions?: MentionRef[];
   text: string;
   links: WebLink[];
 }
@@ -59,11 +60,13 @@ export function compactBody(raw: string, address: string = '', title: string = '
 }
 
 export interface MentionRef {
+  avatar?: string;
   name: string;
   username: string;
 }
 
 export interface TextPiece {
+  avatar?: string;
   value: string;
   mention: boolean;
   username: string;
@@ -78,13 +81,23 @@ export function commentPieces(text: string, people: MentionRef[] = []): TextPiec
     const rest = text.slice(i + 1);
     let name = '';
     let username = '';
+    let label = '';
+    let avatar = '';
     for (const person of people) {
-      if (person.name.length > name.length && rest.startsWith(person.name) &&
-        !/[a-zA-Z0-9_-]/.test(rest.charAt(person.name.length))) {
-        name = person.name;
-        username = person.username;
-      } else if (name === person.name && username !== person.username) {
-        username = '';
+      for (const alias of [person.name, person.username]) {
+        if (!alias || !rest.startsWith(alias) || /[a-zA-Z0-9_-]/.test(rest.charAt(alias.length))) { continue; }
+        if (alias.length > name.length) {
+          name = alias;
+          label = person.name;
+          username = person.username;
+          avatar = person.avatar || '';
+        } else if (name === alias && username !== person.username) {
+          label = '';
+          username = '';
+          avatar = '';
+        } else if (name === alias && !avatar) {
+          avatar = person.avatar || '';
+        }
       }
     }
     if (!name) {
@@ -93,7 +106,7 @@ export function commentPieces(text: string, people: MentionRef[] = []): TextPiec
       name = found[0];
     }
     if (start < i) { pieces.push({ value: text.slice(start, i), mention: false, username: '' }); }
-    pieces.push({ value: '@' + name, mention: true, username: username });
+    pieces.push({ value: '@' + (label || name), mention: true, username: username, avatar: avatar });
     i += name.length;
     start = i + 1;
   }

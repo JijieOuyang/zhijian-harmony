@@ -177,6 +177,23 @@ function mediaAddresses(media: ApiVideo | undefined | null, direct: string, link
   return urls;
 }
 
+function postMentions(post?: ApiPost | null): Mention[] {
+  const people: Mention[] = [];
+  if (!post || !post.content || !post.content.includes('@')) { return people; }
+  for (const users of [post.mentionUsers, post.mentionedUsers, post.mentions, post.targetUsers, post.users]) {
+    if (!Array.isArray(users)) { continue; }
+    for (const person of users) {
+      if (!person) { continue; }
+      const username = textOr(person.username) || textOr(person.id);
+      const name = textOr(person.screenName) || textOr(person.nickname) || username;
+      if (!username || !name) { continue; }
+      const avatar = pickImageUrl(person.avatarImage) || textOr(person.profileImageUrl);
+      people.push({ name: name, username: username, avatar: avatar });
+    }
+  }
+  return people;
+}
+
 export function toPostUi(post: ApiPost): PostUi {
   const type: string = textOr(post.type, 'ORIGINAL_POST');
   const content: string = textOr(post.content);
@@ -295,6 +312,8 @@ export function toPostUi(post: ApiPost): PostUi {
     targetId: textOr(post.target?.id),
     targetAuthorName: targetAuthorName || (post.target?.user ? original.screenName : ''),
     targetAuthorUsername: original.username || original.id,
+    mentions: postMentions(post),
+    targetMentions: postMentions(post.target),
     targetAvatarUrl: original.avatarUrl,
     targetLikeCount: post.target?.likeCount,
     targetCommentCount: post.target?.commentCount,
@@ -343,7 +362,10 @@ export function toCommentUi(comment: ApiComment, nested: boolean = false): Comme
     if (!person) { continue; }
     const username = textOr(person.username) || textOr(person.id);
     const name = textOr(person.screenName) || textOr(person.nickname) || username;
-    if (username && name) { mentions.push({ name: name, username: username }); }
+    if (username && name) {
+      mentions.push({ name: name, username: username,
+        avatar: pickImageUrl(person.avatarImage) || textOr(person.profileImageUrl) });
+    }
   }
   const millis = Date.parse(textOr(comment.createdAt));
   return {

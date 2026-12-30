@@ -6,13 +6,13 @@
 
 枝间是用 ArkTS 和 ArkUI 编写的 HarmonyOS NEXT 第三方客户端。你可以浏览关注动态与圈子，查看好友状态，搜索感兴趣的内容，发布图文和参与讨论。
 
-[版本记录](CHANGELOG.md) · [已发布版本](https://github.com/jiaxuanrushi/zhijian-harmony/releases/latest)
+[版本记录](CHANGELOG.md) · [已发布版本](https://github.com/JijieOuyang/zhijian-harmony/releases/latest)
 
 | 项目 | 当前版本 |
 | --- | --- |
 | 应用名称 | 枝间 |
 | 包名 | `com.jiaxuanrushi.zhijian` |
-| 版本 | `1.4.11` · `1004011` |
+| 版本 | `1.4.12` · `1004012` |
 | 平台 | HarmonyOS NEXT · API 26 |
 | 调试包 | `entry-default-unsigned.hap` |
 
@@ -25,6 +25,14 @@
 > 公开分发或上架应用商店前，请自行确认第三方平台授权、商标、备案与内容合规要求；由此产生的账号、法律风险由使用者自行承担。
 
 ---
+
+## 更新日志 · v1.4.12
+
+- 动态、转发原文和评论中的 @ 用户以圆角卡片呈现，头像和昵称都能点开。
+- 照片长按后询问是否保存。发布按钮、选圈面板、评论区和主页三栏增加过渡。
+- 搜索分类、输入框和返回键移到下方，新增视频筛选。话题页移除重复标题。
+- 「我 → 设置」可编辑本机资料和选择主页展示项。相册末行按照片数量分配宽度。
+- [详细更新日志及验证范围](CHANGELOG.md#v1412--2026-12-30)
 
 ## 更新日志 · v1.4.11
 
@@ -67,7 +75,7 @@
 
 ## 更新日志 · v1.4.6
 
-- 「我 → 设置」改用系统返回按钮。「关于」新增 [GitHub 项目地址](https://github.com/jiaxuanrushi/zhijian-harmony)，长按可复制。
+- 「我 → 设置」改用系统返回按钮。「关于」新增 [GitHub 项目地址](https://github.com/JijieOuyang/zhijian-harmony)，长按可复制。
 - 从转发进入原动态时先展示原作者头像，详情缺少头像时保留已有资料，必要时再查询原作者主页。
 - 动态中的网页卡片收为蓝色超链接，优先显示标题，缺少标题时显示域名。外部网页在应用内预览，支持返回、关闭、刷新、复制链接和在外部浏览器打开。
 - GitHub 私有仓库需要有访问权限的账号。内置预览使用独立的临时会话，未登录时可从右上角菜单转到已登录的浏览器。
@@ -194,9 +202,9 @@ eplyToCommentId）。
 | 评论 | 按「最新」或「最赞」查看评论。评论列表（每条评论左侧显示评论者头像，接口无头像时回退首字母圆底）、加载更多（防重复、按 id 去重）、发评论（输入框回车发送并收起键盘）、**评论点赞/取消点赞**（按评论 id 乐观更新 + 单条互斥 + 失败回滚） | `POST /1.0/comments/listPrimary`、`POST /1.0/comments/add`、`POST /1.0/comments/like`、`POST /1.0/comments/unlike`（body：`{ targetType: "ORIGINAL_POST", id: commentId }`） |
 | 发帖 | 底栏「＋」打开发布页，支持文字、最多 9 张图片和圈子选择。草稿保留文字和所选圈子，不保留图片。 | `POST /1.0/originalPosts/create` |
 | 发现 | 底栏原「搜索」改为「发现」：调用动态广场推荐流，过滤掉公告类内容后由客户端随机洗牌，展示来自不同圈子/板块的随机内容；顶部优先展示常发圈子，剩余位置由推荐话题补齐，点按进入话题页，下拉刷新重新获取并洗牌，空列表可点「重新加载」，上滑分页加载；数据即时同步点赞状态 | `POST /1.0/recommendFeed/list` |
-| 搜索 | 从发现页顶部或右下角主题色圆形搜索按钮进入，按综合、动态、用户和圈子切换。综合结果缺少圈子时另行补查。 | `POST /1.0/search/integrate`、`POST /1.0/users/topics/search` |
+| 搜索 | 从发现页顶部或右下角主题色圆形搜索按钮进入，底部可切换综合、动态、用户、圈子和视频。视频筛选本次综合结果中的视频动态。综合结果缺少圈子时另行补查。 | `POST /1.0/search/integrate`、`POST /1.0/users/topics/search` |
 | 通知 | 按全部、评论、点赞、@我的、关注分类。客户端收藏仅在个人主页查看。 | `POST /1.0/notifications/list`、`GET /1.0/notifications/unread` |
-| 我的 | 查看本人资料（头像、昵称、@即刻号、简介、关注/粉丝/动态数），显示公开的认证、城市与加入年月。可点按或横滑切换「动态 / 相册 / 收藏」。「动态」首屏加载 20 条，进入主页后自动串行续页，离开后暂停。在末页按去重后的实际可见内容显示数量。访客页标明本机记录时间；**置顶动态**（接口 `pinned.personalUpdate === true`）在卡片时间左侧显示主题色「置顶」小胶囊，详情页作者行同样显示；`usernameSet=false` 或 username 是 UUID/纯数字等原始 ID 时不展示原始号码，显示「未设置个人账号标识」 | `GET /1.0/users/profile?username=`、`POST /1.0/personalUpdate/single` |
+| 我的 | 查看本人资料（头像、昵称、@即刻号、简介、关注/粉丝/动态数），显示公开的认证、城市与加入年月。可在设置里选择展示项及编辑本机资料。可点按或横滑切换「动态 / 相册 / 收藏」。「动态」首屏加载 20 条，进入主页后自动串行续页，离开后暂停。在末页按去重后的实际可见内容显示数量。访客页标明本机记录时间；**置顶动态**（接口 `pinned.personalUpdate === true`）在卡片时间左侧显示主题色「置顶」小胶囊，详情页作者行同样显示；`usernameSet=false` 或 username 是 UUID/纯数字等原始 ID 时不展示原始号码，显示「未设置个人账号标识」 | `GET /1.0/users/profile?username=`、`POST /1.0/personalUpdate/single` |
 | 设置 | 主题配色、深浅色模式（跟随系统/浅色/深色）、显示状态板块、滑动时收起底栏、页面切换动画开关、重置默认设置、**退出登录**（带确认弹窗）、关于；入口在「我」页右上角，设置项用 `preferences('jike_settings')` 持久化，重启后仍生效 | 无（本地设置，`@kit.ArkData` preferences） |
 | 图片预览 | 单图隐藏选图条。多图可横滑和点选缩略图。长图从顶部按屏宽阅读，滚回顶部可下拉关闭。支持双击、捏合、系统返回。 | ArkUI `Swiper`、组合手势与缩放动画 |
 | 视觉 | 关注页顶部为可随滚动收起的好友状态栏，底部为悬浮导航栏与主题色发布按钮。统一使用清透玻璃，支持明暗主题与过渡动画设置。 | `uiMaterial.ImmersiveMaterial`、`backgroundEffect`、`geometryTransition` |
@@ -285,7 +293,7 @@ zhijian-harmony/
 
 ## 五、编译、签名与预览
 
-> v1.4.11 可使用 DevEco Studio 自带的 Hvigor 构建，再通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
+> v1.4.12 可使用 DevEco Studio 自带的 Hvigor 构建，再通过 `hdc install -r` 在 API 26 模拟器上覆盖安装。调试包路径为 `entry/build/default/outputs/default/entry-default-unsigned.hap`，真机安装需要签名。
 
 ### 1. 编译
 
