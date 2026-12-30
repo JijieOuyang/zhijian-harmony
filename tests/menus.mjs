@@ -21,7 +21,7 @@ const names = [
   'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','bookmarkPhotos','fillSavedPhotos','setStoryAuthor','switchStoryGroup','isSaved','filteredBookmarks',
   'initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','applyGlass','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
-  'commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
+  'targetTransform','revealPreview','finishPreview','closePreview','commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
   'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
 ];
 const webTools=readFileSync(new URL('../entry/src/main/ets/util/WebLinks.ets',import.meta.url),'utf8').replaceAll('export ','');
@@ -38,7 +38,7 @@ function fixture() {
     uiMaterial:{ImmersiveStyle:{ULTRA_THIN:0,REGULAR:2,ULTRA_THICK:4},ImmersiveMaterial:class{constructor(options){Object.assign(this,options)}}},
     bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({versionName:'9.1.7'})},
     pasteboard:{createData:(_,v)=>v,getSystemPasteboard:()=>({setData:v=>api.copy(v)})},
-    JikeApi:{get:()=>api}, setTimeout:fn=>timers.push(fn), Curve:{FastOutSlowIn:1},
+    JikeApi:{get:()=>api}, setTimeout:fn=>timers.push(fn), clearTimeout(){}, Curve:{FastOutSlowIn:1},
     toPostUi:p=>p,copyUserUi:p=>({...p}),copyPost:p=>({...p}),emptyPostUi:()=>({}),
     preferences:{getPreferences:async()=>storage},
     photoAccessHelper:{PhotoViewMIMETypes:{IMAGE_TYPE:1},PhotoSelectOptions:class{},
@@ -390,7 +390,7 @@ test('看图：相邻预载、首尾边界、缩略图回退与快速跳转避�
   page.openPreview=()=>{page.previewOpen=true};
   page.scrollPreviewStrip=()=>{};
   page.pageWidth=300;
-  page.openFromThumb('a','p_compose_draft_0',{},Array.from('abcdefghi'),0,'compose_draft',['tiny']);
+  page.openFromThumb('a','p_compose_draft_0',Array.from('abcdefghi'),0,'compose_draft',['tiny']);
   assert.equal(page.previewWindow().join(','),'0,1');
   assert.equal(page.previewThumbAt(0),'tiny');
   assert.equal(page.previewThumbAt(1),'b');
@@ -774,4 +774,52 @@ test('状态评论：最新和最赞从不同的首屏开始，分页跟随当�
   await page.loadActiveStoryComments(true);
   assert.deepEqual(requests,[[null,'LIKES'],[null,'TIME'],['TIME-more','TIME']]);
   assert.equal(page.storyComments.map(c=>c.id).join(','),'TIME,TIME-more');
+});
+
+test('看图：按窗口密度与安全区计算当前缩略图，离屏或已回收时仅淡出',()=>{
+  const {page}=fixture();
+  const rect={size:{width:240,height:180},windowOffset:{x:48,y:260}};
+  Object.assign(page,{pageWidth:360,pageHeight:800,statusInset:30,gestureInset:10,pageOriginX:4,pageOriginY:10,
+    getUIContext:()=>({px2vp:x=>x/2,getComponentUtils:()=>({getRectangleById:key=>{
+      if (key!=='p_album_mine_1') throw Error('recycled');
+      return rect;
+    }})})});
+  const measure=()=>Array.from(page.targetTransform('p_album_mine_1'));
+  assert.deepEqual(measure(),[1/3,-100,-245]);
+  rect.windowOffset.y=760;
+  assert.deepEqual(measure(),[1/3,-100,5]);
+  rect.windowOffset.y=-100;
+  assert.deepEqual(measure(),[0.94,0,0]);
+  assert.deepEqual(Array.from(page.targetTransform('missing')),[0.94,0,0]);
+});
+
+test('看图：横滑未结束时返回，以新图为目标，重复返回和旧回调均无效',()=>{
+  const {page,animations,finish}=fixture();
+  const targets=[];
+  Object.assign(page,{previewOpen:true,previewClosing:false,previewIndex:0,previewUrls:['a','b'],
+    previewGroup:'album_mine',previewKey:'p_album_mine_0',animEnabled:true,scrollPreviewStrip(){},
+    targetTransform:key=>{targets.push(key);return [0.33,105,70]}});
+  page.settlePreviewSwipe(1,360);
+  page.closePreview();page.closePreview();
+  assert.deepEqual(targets,['p_album_mine_1']);
+  assert.deepEqual([page.heroX,page.heroY,page.heroAlpha,page.backdropAlpha],[105,70,0,0]);
+  animations[0]();animations[2]();
+  assert.equal(page.previewOpen,false);
+  page.previewOpen=true;page.previewSequence++;page.revealPreview();
+  finish();
+  assert.equal(page.previewOpen,true);
+  assert.equal(page.heroAlpha,1);
+  page.animEnabled=false;
+  page.closePreview();
+  assert.equal(page.previewOpen,false);
+  assert.equal(page.heroAlpha,0);
+  assert.equal(animations.length,3);
+});
+
+test('发现：移除右上刷新，保留下拉与空内容重试',()=>{
+  const discover=src.slice(src.indexOf('  DiscoverHeader() {'),src.indexOf('this.refreshDiscover();',src.indexOf('  DiscoverHeader() {'))+23);
+  assert.doesNotMatch(discover,/换一批|LineIcon\('refresh'/);
+  assert.match(discover,/Button\('重新加载'\)/);
+  assert.match(discover,/Refresh\(\{ refreshing: this.discoverRefreshing/);
+  assert.match(discover,/this.refreshDiscover\(\)/);
 });

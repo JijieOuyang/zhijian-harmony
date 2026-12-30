@@ -236,6 +236,8 @@ struct Index {
   @State backdropAlpha: number = 0;
   // 整层从缩略图位置放大/缩回：heroScale + 位移；当前图片自身的缩放和平移单独记录，避免退出时先“复原”再收缩
   @State heroScale: number = 1;
+  @State heroAlpha: number = 0;
+  @State previewPullX: number = 0;
   @State heroX: number = 0;
   @State heroY: number = 0;
   @State previewZoom: number = 1;
@@ -256,12 +258,11 @@ struct Index {
       change.type === window.AvoidAreaType.TYPE_CUTOUT) { this.readInsets(); }
   };
   private pageOriginY: number = 0;
-  private thumbRects: Map<string, number[]> = new Map();
+  private pendingPreviewIndex: number = -1;
   private previewZoomStart: number = 1;
   private previewPanStartX: number = 0;
   private previewPanStartY: number = 0;
   private previewDragStartX: number = 0;
-  private previewDragStartY: number = 0;
   private previewGestureMode: string = '';
   private previewStripScroller: Scroller = new Scroller();
   @State qrPayload: string = '';
@@ -365,6 +366,8 @@ struct Index {
   // 主界面
   @State activeTab: number = 0;
   @State tabPulse: number = 0;
+  @State tabOrbit: number = 0;
+  @State tabSpark: number = 0;
 
   // 关注动态
   @State feed: PostUi[] = [];
@@ -1492,7 +1495,9 @@ struct Index {
     this.noticesRefreshing = false;
     this.meRefreshing = false;
     this.userRefreshing = false;
-    this.thumbRects.clear();
+    this.pendingPreviewIndex = -1;
+    this.heroAlpha = 0;
+    this.previewPullX = 0;
     this.postCardHeights.clear();
     this.resumes = [];
     this.noticeCategory = 'all';
@@ -4280,11 +4285,25 @@ struct Index {
   }
   private animateSelectedTab(): void {
     this.tabPulse = 0;
+    this.tabOrbit = 0;
+    this.tabSpark = 0;
     if (!this.animEnabled) { return; }
     this.getUIContext().keyframeAnimateTo({}, [
-      { duration: 115, curve: Curve.EaseOut, event: () => { this.tabPulse = 1; } },
-      { duration: 100, curve: Curve.EaseInOut, event: () => { this.tabPulse = -0.35; } },
-      { duration: 140, curve: Curve.EaseOut, event: () => { this.tabPulse = 0; } }
+      { duration: 65, curve: Curve.EaseInOut, event: () => {
+        this.tabPulse = -0.32; this.tabOrbit = -18;
+      } },
+      { duration: 155, curve: Curve.EaseOut, event: () => {
+        this.tabPulse = 1; this.tabOrbit = 306; this.tabSpark = 1;
+      } },
+      { duration: 110, curve: Curve.EaseInOut, event: () => {
+        this.tabPulse = -0.52; this.tabOrbit = 382; this.tabSpark = 0.4;
+      } },
+      { duration: 90, curve: Curve.EaseInOut, event: () => {
+        this.tabPulse = 0.24; this.tabOrbit = 353; this.tabSpark = 0;
+      } },
+      { duration: 110, curve: Curve.EaseOut, event: () => {
+        this.tabPulse = 0; this.tabOrbit = 360;
+      } }
     ]);
   }
 
@@ -4371,7 +4390,7 @@ struct Index {
                   .backgroundColor(this.pageBg()).borderRadius(0).clip(true)
                   .geometryTransition('discover_search').transition(TransitionEffect.IDENTITY)
                   .onTouch((event: TouchEvent) => { event.stopPropagation(); })
-              } else if (this.screen === 'main' && !this.repostOpen && !this.storyOpen && !this.previewOpen && !this.videoOpen) {
+              } else if (this.screen === 'main' && !this.repostOpen && !this.storyOpen && !this.videoOpen) {
                 this.DiscoverSearchButton()
               }
             }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent)
@@ -4657,8 +4676,12 @@ struct Index {
           .padding({ top: this.statusInset, bottom: this.gestureInset }).backgroundColor('#000000').zIndex(45)
       }
       if (this.previewOpen) {
-        Stack() { this.ImageViewer() }.width('100%').height('100%')
-          .padding({ top: this.statusInset, bottom: this.gestureInset }).backgroundColor('#000000').zIndex(46)
+        Stack() {
+          Column().width('100%').height('100%').backgroundColor('#000000')
+            .opacity(this.backdropAlpha).hitTestBehavior(HitTestMode.Block)
+          Stack() { this.ImageViewer() }.width('100%').height('100%')
+            .padding({ top: this.statusInset, bottom: this.gestureInset })
+        }.width('100%').height('100%').zIndex(46)
       }
       if (this.browserAddress) {
         Stack() {
@@ -4692,7 +4715,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.previewOpen || this.storyOpen || this.videoOpen ? '#000000' : this.pageBg())
+    .backgroundColor(this.storyOpen || this.videoOpen ? '#000000' : this.pageBg())
     .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.pageWidth = this.areaNumber(newValue.width);
@@ -5014,7 +5037,7 @@ struct Index {
       .translate({ y: this.barHidden ? 104 + this.gestureInset : 0 })
       .opacity(this.barHidden ? 0 : 1)
       .animation({ duration: this.animEnabled ? (this.barHidden ? 160 : 260) : 0, curve: Curve.FastOutSlowIn })
-      .visibility(this.screen === 'main' && !this.storyOpen && !this.storyComposeOpen && !this.previewOpen &&
+      .visibility(this.screen === 'main' && !this.storyOpen && !this.storyComposeOpen &&
         !this.videoOpen && !this.repostOpen ? Visibility.Visible : Visibility.Hidden)
       .hitTestBehavior(this.barHidden ? HitTestMode.None : HitTestMode.Default)
     }
@@ -5027,34 +5050,46 @@ struct Index {
   TabItem(title: string, index: number) {
     Column() {
       Stack() {
-        if (index === 0) {
-          SymbolGlyph(this.activeTab === index ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
-            .fontSize(22).fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-        } else if (index === 1) {
-          Stack() {
-            Circle().width(18).height(18).fill(Color.Transparent).strokeWidth(1.6)
-              .stroke(this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB'))
-            SymbolGlyph($r('sys.symbol.compass')).fontSize(15).rotate({ angle: 38 + (this.activeTab === index ? 52 * this.tabPulse : 0) })
-              .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-          }.width(22).height(22)
-        } else if (index === 2) {
-          Stack({ alignContent: Alignment.TopEnd }) {
-            SymbolGlyph($r('sys.symbol.bell')).fontSize(22)
-              .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
-            if (this.unreadCount > 0) {
-              Circle().width(8).height(8).fill(this.accentCoral()).translate({ x: 2 })
-                .accessibilityText('有未读通知')
-            }
-          }
-        } else {
-          SymbolGlyph($r('sys.symbol.person')).fontSize(22)
-            .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+        if (this.activeTab === index && this.animEnabled) {
+          // 两侧的主题色光点沿图标外缘散开，不占用点击区域。
+          ForEach([-1, 1], (side: number) => {
+            Circle().width(3.5).height(3.5).fill(this.accentInk())
+              .translate({ x: side * (12 + 6 * this.tabSpark), y: -3 - this.tabSpark * (side > 0 ? 9 : 5) })
+              .opacity(this.tabSpark).hitTestBehavior(HitTestMode.None)
+          }, (side: number) => String(side))
         }
+        Stack() {
+          if (index === 0) {
+            SymbolGlyph(this.activeTab === index ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
+              .fontSize(22).fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+          } else if (index === 1) {
+            Stack() {
+              Circle().width(18).height(18).fill(Color.Transparent).strokeWidth(1.6)
+                .stroke(this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB'))
+              SymbolGlyph($r('sys.symbol.compass')).fontSize(15).rotate({ angle: 38 + (this.activeTab === index ? this.tabOrbit : 0) })
+                .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+            }.width(22).height(22)
+          } else if (index === 2) {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              SymbolGlyph($r('sys.symbol.bell')).fontSize(22)
+                .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+              if (this.unreadCount > 0) {
+                Circle().width(8).height(8).fill(this.accentCoral()).translate({ x: 2 })
+                  .accessibilityText('有未读通知')
+              }
+            }
+          } else {
+            SymbolGlyph($r('sys.symbol.person')).fontSize(22)
+              .fontColor([this.activeTab === index ? this.accentInk() : this.pc('#505058', '#D6D6DB')])
+          }
+        }.width(24).height(23)
+          .translate({ x: this.activeTab === index && index === 3 ? 3 * this.tabPulse : 0,
+            y: this.activeTab === index ? -this.tabPulse * (index === 0 ? 6 : index === 3 ? 3 : 1) : 0 })
+          .scale({ x: this.activeTab === index ? 1 + this.tabPulse * (index === 0 ? -0.09 : 0.14) : 1,
+            y: this.activeTab === index ? 1 + this.tabPulse * (index === 0 ? 0.2 : 0.14) : 1 })
+          .rotate({ angle: this.activeTab === index ? this.tabPulse * (index === 2 ? -30 : index === 3 ? 14 : 0) : 0,
+            centerY: index === 2 ? '10%' : '80%' })
       }.width(24).height(23)
-        .translate({ y: this.activeTab === index ? this.tabPulse * (index === 0 ? -4 : -1) : 0 })
-        .scale({ x: this.activeTab === index ? 1 + this.tabPulse * (index === 3 ? 0.22 : 0.10) : 1,
-          y: this.activeTab === index ? 1 + this.tabPulse * (index === 3 ? 0.22 : 0.10) : 1 })
-        .rotate({ angle: index === 2 && this.activeTab === index ? -22 * this.tabPulse : 0, centerY: '15%' })
       Text(title)
         .fontSize(12)
         .margin({ top: 3 })
@@ -5421,8 +5456,6 @@ struct Index {
       this.Glyph($r('sys.symbol.magnifyingglass'), size, color)
     } else if (kind === 'bell') {
       this.Glyph($r('sys.symbol.bell'), size, color)
-    } else if (kind === 'refresh') {
-      this.Glyph($r('sys.symbol.arrow_2_circlepath'), size, color)
     } else {
       this.Glyph($r('sys.symbol.person'), size, color)
     }
@@ -5505,12 +5538,9 @@ struct Index {
           .height('100%')
           .objectFit(ImageFit.Cover)
           .borderRadius(10)
-          .opacity(this.previewOpen && this.previewKey === this.imgKey(scope, itemId, 0) ? 0 : 1)
-          .onAreaChange((_old: Area, newArea: Area) => {
-            this.saveThumbRect(this.imgKey(scope, itemId, 0), newArea);
-          })
-          .onClick((event: ClickEvent) => {
-            this.openFromThumb(urls[0], this.imgKey(scope, itemId, 0), event, urls, 0, scope + '_' + itemId, thumbnails);
+          .id(this.imgKey(scope, itemId, 0))
+          .onClick(() => {
+            this.openFromThumb(urls[0], this.imgKey(scope, itemId, 0), urls, 0, scope + '_' + itemId, thumbnails);
           })
 
       }
@@ -5531,12 +5561,9 @@ struct Index {
               .height('100%')
               .objectFit(ImageFit.Cover)
               .borderRadius(8)
-              .opacity(this.previewOpen && this.previewKey === this.imgKey(scope, itemId, index) ? 0 : 1)
-              .onAreaChange((_old: Area, newArea: Area) => {
-                this.saveThumbRect(this.imgKey(scope, itemId, index), newArea);
-              })
-              .onClick((event: ClickEvent) => {
-                this.openFromThumb(url, this.imgKey(scope, itemId, index), event, urls, index, scope + '_' + itemId, thumbnails);
+              .id(this.imgKey(scope, itemId, index))
+              .onClick(() => {
+                this.openFromThumb(url, this.imgKey(scope, itemId, index), urls, index, scope + '_' + itemId, thumbnails);
               })
 
           }
@@ -6188,12 +6215,9 @@ struct Index {
                             .height('100%')
                             .objectFit(ImageFit.Cover)
                             .borderRadius(6)
-                            .opacity(this.previewOpen && this.previewKey === this.imgKey('quoted', this.detail.id, index) ? 0 : 1)
-                            .onAreaChange((_old: Area, newArea: Area) => {
-                              this.saveThumbRect(this.imgKey('quoted', this.detail.id, index), newArea);
-                            })
-                            .onClick((event: ClickEvent) => {
-                              this.openFromThumb(url, this.imgKey('quoted', this.detail.id, index), event,
+                            .id(this.imgKey('quoted', this.detail.id, index))
+                            .onClick(() => {
+                              this.openFromThumb(url, this.imgKey('quoted', this.detail.id, index),
                                 this.detail.targetImageUrls, index, 'quoted_' + this.detail.id);
                             })
                         }
@@ -7053,13 +7077,14 @@ struct Index {
                   ForEach(this.composeImages, (uri: string, index: number) => {
                     Stack({ alignContent: Alignment.TopEnd }) {
                       Image(uri)
+                        .id(this.imgKey('compose', 'draft', index))
                         .width('100%')
                         .height('100%')
                         .objectFit(ImageFit.Cover)
                         .borderRadius(8)
-                        .onClick((event: ClickEvent) => {
+                        .onClick(() => {
                           this.blurInput();
-                          this.openFromThumb(uri, this.imgKey('compose', 'draft', index), event,
+                          this.openFromThumb(uri, this.imgKey('compose', 'draft', index),
                             this.composeImages, index, 'compose_draft');
                         })
                       Button({ type: ButtonType.Circle }) {
@@ -7450,40 +7475,8 @@ struct Index {
   @Builder
   DiscoverHeader() {
     Column() {
-      Row() {
-        Text('发现').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
-        Blank()
-        Button({ type: ButtonType.Circle }) {
-          if (this.discoverLoading) {
-            LoadingProgress().width(20).height(20).color(this.tc('#111111'))
-          } else {
-            this.LineIcon('refresh', 20, this.tc('#111111'))
-          }
-        }
-        .width(44)
-        .height(44)
-        .borderRadius(22)
-        .backgroundColor(this.hasGlass ? Color.Transparent : this.barBg())
-        .backgroundEffect(this.navigationGlass())
-        .systemMaterial(this.surfaceMaterial(this.glassLevel, this.darkNow()))
-        .linearGradient({
-          angle: 180,
-          colors: this.hasGlass
-            ? [['#00000000', 0.0], ['#00000000', 1.0]]
-            : (this.darkNow()
-              ? [['#733A3A40', 0.0], ['#401F1F22', 0.35], ['#26141416', 0.72], ['#3D2C2C2E', 1.0]]
-              : [['#B8FFFFFF', 0.0], ['#5CFFFFFF', 0.32], ['#33E6EEF8', 0.72], ['#4DFFFFFF', 1.0]])
-        })
-        .border({ width: 1.5, color: this.hasGlass ? (this.darkNow() ? '#40FFFFFF' : '#A6FFFFFF') : this.barBorder() })
-        .shadow({ radius: 20, color: this.darkNow() ? '#73000000' : '#40101828', offsetY: 6 })
-        .padding(0).accessibilityText('换一批').enabled(!this.discoverLoading)
-        .opacity(this.discoverLoading ? 0.65 : 1)
-        .onClick(() => {
-          this.loadDiscover(true);
-        })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+      Text('发现').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
+        .width('100%').height(40).textAlign(TextAlign.Start)
 
       // 发现页顶部搜索入口：点击进入搜索页，支持动态、用户和圈子
       Row({ space: 8 }) {
@@ -7560,7 +7553,9 @@ struct Index {
         Column() {
           BranchBirds({ yellow: this.isYellow(), dark: this.darkNow() })
           Text('还没有发现内容').fontSize(14).fontColor(this.tc('#888888'))
-          Text('点右上角「换一批」再逛逛').fontSize(12).fontColor(this.tc('#666666')).margin({ top: 8 })
+          Button('重新加载').fontSize(14).margin({ top: 12 })
+            .backgroundColor(this.accentBg()).fontColor(this.isYellow() ? '#111111' : '#FFFFFF')
+            .onClick(() => { this.loadDiscover(true); })
         }
         .width('100%')
         .layoutWeight(1)
@@ -8762,13 +8757,10 @@ struct Index {
           Image(row.thumbs[slot]).layoutWeight(1).aspectRatio(1).objectFit(ImageFit.Cover)
             .backgroundColor(this.pc('#F1F2F4', '#252528')).borderRadius(8).draggable(false)
             .accessibilityText('查看第' + (row.first + slot + 1) + '张图片')
-            .opacity(this.previewOpen && this.previewKey === this.imgKey('album', 'mine', row.first + slot) ? 0 : 1)
-            .onAreaChange((_old: Area, area: Area) => {
-              this.saveThumbRect(this.imgKey('album', 'mine', row.first + slot), area);
-            })
-            .onClick((event: ClickEvent) => {
+            .id(this.imgKey('album', 'mine', row.first + slot))
+            .onClick(() => {
               const index = row.first + slot;
-              this.openFromThumb(row.images[slot], this.imgKey('album', 'mine', index), event,
+              this.openFromThumb(row.images[slot], this.imgKey('album', 'mine', index),
                 this.albumUrls(), index, 'album_mine', this.albumUrls(true));
             })
         } else {
@@ -9070,28 +9062,8 @@ struct Index {
     return 0;
   }
 
-  private saveThumbRect(key: string, area: Area | undefined): void {
-    if (area === undefined) {
-      return;
-    }
-    const w: number = this.areaNumber(area.width);
-    const h: number = this.areaNumber(area.height);
-    const px: Length | undefined = area.globalPosition.x;
-    const py: Length | undefined = area.globalPosition.y;
-    if (w > 1 && h > 1 && px !== undefined && py !== undefined) {
-      const x: number = this.areaNumber(px) - this.pageOriginX;
-    const y: number = this.areaNumber(py) - this.pageOriginY - this.statusInset;
-      this.thumbRects.set(key, [x, y, w, h]);
-    }
-  }
-
-  // 点击缩略图时直接从点击事件里取缩略图在页面中的位置（滚动后也是最新位置）
-  private openFromThumb(src: ResourceStr, key: string, event: ClickEvent, urls: string[] = [], index: number = 0,
+  private openFromThumb(src: ResourceStr, key: string, urls: string[] = [], index: number = 0,
     group: string = '', thumbs: string[] = []): void {
-    const target: EventTarget = event.target;
-    if (target !== undefined && target.area !== undefined) {
-      this.saveThumbRect(key, target.area);
-    }
     const one: string = typeof src === 'string' ? src : '';
     this.previewUrls = urls.length > 0 ? urls.slice() : [one];
     this.previewThumbs = thumbs.length > 0 ? thumbs.slice() : [];
@@ -9105,24 +9077,26 @@ struct Index {
     this.openPreview(src, key);
   }
 
-  // [scale, posX, posY]：整层大图缩回缩略图位置时的缩放与左上角偏移
+  // 进出都读取当前缩略图，避免翻页和列表复用后沿用旧坐标。窗口为 px，舞台为安全区内的 vp。
   private targetTransform(key: string): number[] {
-    const w: number = this.pageWidth > 0 ? this.pageWidth : 360;
-    const h: number = this.pageHeight > 0 ? this.pageHeight - this.statusInset - this.gestureInset : 800;
-    const rect: number[] | undefined = this.thumbRects.get(key);
-    if (rect === undefined || rect.length !== 4 || rect[2] <= 1) {
-      return [0.36, 0, 0];
+    const fallback: number[] = [0.94, 0, 0];
+    const w = this.pageWidth;
+    const h = this.pageHeight - this.statusInset - this.gestureInset;
+    if (w <= 1 || h <= 1 || !key) { return fallback; }
+    try {
+      const ui = this.getUIContext();
+      const rect = ui.getComponentUtils().getRectangleById(key);
+      const width = ui.px2vp(rect.size.width);
+      const height = ui.px2vp(rect.size.height);
+      const cx = ui.px2vp(rect.windowOffset.x) + width / 2 - this.pageOriginX;
+      const cy = ui.px2vp(rect.windowOffset.y) + height / 2 - this.pageOriginY - this.statusInset;
+      if (width > 1 && height > 1 && cx > 0 && cx < w && cy > 0 && cy < h) {
+        return [Math.min(1, width / w), cx - w / 2, cy - h / 2];
+      }
+    } catch (err) {
+      // 相册中未挂载的虚拟行没有可用的返回目标。
     }
-    let s: number = rect[2] / w;
-    if (s < 0.05) {
-      s = 0.05;
-    }
-    if (s > 1) {
-      s = 1;
-    }
-    const cx: number = rect[0] + rect[2] / 2;
-    const cy: number = rect[1] + rect[3] / 2;
-    return [s, cx - w / 2, cy - h / 2];
+    return fallback;
   }
 
   // 只渲染当前图片及相邻两张，左右滑动时邻居已提前加载，保证跟手连续
@@ -9175,6 +9149,9 @@ struct Index {
     const t: number[] = this.targetTransform(key);
     this.previewSrc = src;
     this.previewKey = key;
+    this.pendingPreviewIndex = -1;
+    this.previewPullX = 0;
+    this.heroAlpha = 0;
     this.previewClosing = false;
     this.heroScale = t[0];
     this.heroX = t[1];
@@ -9188,21 +9165,33 @@ struct Index {
     this.previewOpen = true;
     this.updateSystemBars();
     const sequence = ++this.previewSequence;
+    if (!this.animEnabled) {
+      this.revealPreview();
+      return;
+    }
     this.getUIContext().postFrameCallback(new NextFrame(() => {
       if (!this.previewOpen || this.previewClosing || this.previewSequence !== sequence) {
         return;
       }
       this.scrollPreviewStrip(this.previewIndex, false);
-      this.getUIContext().animateTo({ duration: this.animEnabled ? 240 : 0, curve: Curve.FastOutSlowIn }, () => {
-        this.backdropAlpha = 1;
-        this.heroScale = 1;
-        this.heroX = 0;
-        this.heroY = 0;
+      this.getUIContext().animateTo({ duration: 360, curve: curves.interpolatingSpring(0, 1, 360, 32) }, () => {
+        this.revealPreview();
       });
     }));
   }
 
+  private revealPreview(): void {
+    this.heroAlpha = 1;
+    this.heroScale = 1;
+    this.heroX = 0;
+    this.heroY = 0;
+    this.backdropAlpha = 1;
+  }
+
   private commitPreviewIndex(index: number): void {
+    this.pendingPreviewIndex = -1;
+    this.previewPullX = 0;
+    this.revealPreview();
     this.previewIndex = index;
     this.previewKey = 'p_' + this.previewGroup + '_' + index;
     this.previewSrc = index >= 0 && index < this.previewUrls.length ? this.previewUrls[index] : '';
@@ -9211,8 +9200,7 @@ struct Index {
     this.previewZoom = 1;
     this.previewPanX = 0;
     this.previewPanY = 0;
-    this.backdropAlpha = 1;
-    this.scrollPreviewStrip(index, true);
+    this.scrollPreviewStrip(index, this.animEnabled);
   }
 
   // 松手后回到原位（横向滑不够远或纵向下滑未过阈值）
@@ -9223,6 +9211,7 @@ struct Index {
     }, () => {
       this.previewDragX = 0;
       this.previewDragY = 0;
+      this.previewPullX = 0;
       this.backdropAlpha = 1;
     });
   }
@@ -9230,6 +9219,7 @@ struct Index {
   // 横向切换：先把当前页滑出/相邻页滑入，结束后无跳变地提交新下标
   private settlePreviewSwipe(target: number, width: number): void {
     const seq: number = ++this.previewSequence;
+    this.pendingPreviewIndex = target;
     const endX: number = (this.previewIndex - target) * width;
     if (!this.animEnabled) {
       this.commitPreviewIndex(target);
@@ -9356,6 +9346,9 @@ struct Index {
     if (!this.previewClosing || seq !== this.previewSequence) { return; }
     if (this.previewExitTimer !== -1) { clearTimeout(this.previewExitTimer); }
     this.previewExitTimer = -1;
+    this.heroAlpha = 0;
+    this.pendingPreviewIndex = -1;
+    this.previewPullX = 0;
     this.previewOpen = false;
     this.previewClosing = false;
     this.heroScale = 1;
@@ -9376,17 +9369,25 @@ struct Index {
     }
     this.previewClosing = true;
     const seq = ++this.previewSequence;
+    if (this.pendingPreviewIndex >= 0) {
+      this.commitPreviewIndex(this.pendingPreviewIndex);
+    }
     if (!this.animEnabled) { this.finishPreview(seq); return; }
     // 动画被系统中断时也要移除透明的全屏手势层。
     this.previewExitTimer = setTimeout(() => { this.finishPreview(seq); }, 480);
     const t: number[] = this.targetTransform(this.previewKey);
-    // 缩放/平移和“缩回缩略图”放在同一段动画里完成，不再先回到中心再复原
+    // 先收拢到缩略图附近再交接画面，避免途中同时看到大小两张半透明的照片。
+    this.getUIContext().animateTo({ duration: 140, delay: 150, curve: Curve.EaseInOut }, () => {
+      this.heroAlpha = 0;
+    });
+    // 缩放与平移同时复原，避免松手后先跳回中心。
     this.getUIContext().animateTo({
-      duration: this.animEnabled ? 240 : 0,
+      duration: 310,
       curve: Curve.FastOutSlowIn,
       onFinish: () => { this.finishPreview(seq); }
     }, () => {
       this.backdropAlpha = 0;
+      this.previewPullX = 0;
       this.heroScale = t[0];
       this.heroX = t[1];
       this.heroY = t[2];
@@ -9401,13 +9402,6 @@ struct Index {
   @Builder
   ImageViewer() {
     Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#000000')
-        .opacity(this.backdropAlpha)
-        .hitTestBehavior(HitTestMode.None)
-
       // 图片舞台：整层负责从缩略图位置放大/缩回；只渲染当前及相邻两张，提前加载邻居保证滑动连续
       Stack() {
         ForEach(this.previewWindow(), (i: number) => {
@@ -9437,8 +9431,13 @@ struct Index {
         }, (i: number) => 'pv_stage_' + i + '_' + this.previewUrls[i])
       }
       .width('100%').height('100%')
-      .position({ x: this.heroX, y: this.heroY })
-      .scale({ x: this.heroScale, y: this.heroScale })
+      .borderRadius(26 * (1 - this.heroAlpha) + Math.min(22, Math.abs(this.previewDragY) / 6))
+      .clip(true)
+      .opacity(this.heroAlpha)
+      .scale({ x: this.heroScale * (1 - Math.min(0.3, Math.abs(this.previewDragY) / 800)),
+        y: this.heroScale * (1 - Math.min(0.3, Math.abs(this.previewDragY) / 800)) })
+      .rotate({ angle: Math.max(-3, Math.min(3, this.previewPullX / 18)) })
+      .translate({ x: this.heroX + this.previewPullX, y: this.heroY + this.previewDragY })
       // 滑动和单击互斥，防止横向翻图松手时也触发关闭。
       .gesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ fingers: 1, distance: 4 })
@@ -9446,7 +9445,6 @@ struct Index {
             this.previewPanStartX = this.previewPanX;
             this.previewPanStartY = this.previewPanY;
             this.previewDragStartX = this.previewDragX;
-            this.previewDragStartY = this.previewDragY;
             this.previewGestureMode = '';
           })
           .onActionUpdate((event: GestureEvent) => {
@@ -9470,10 +9468,9 @@ struct Index {
               this.previewDragX = nx;
               this.previewDragY = 0;
             } else if (this.previewGestureMode === 'dismiss') {
-              this.previewDragY = dy;
-              this.previewDragX = dx * 0.3;
-              const progress: number = Math.min(1, Math.abs(dy) / 420);
-              this.backdropAlpha = Math.max(0.25, 1 - progress * 0.65);
+              this.previewDragY = dy > 0 ? dy : dy * 0.22;
+              this.previewPullX = dx * 0.5;
+              this.backdropAlpha = Math.max(0.12, 1 - Math.abs(this.previewDragY) / 360);
             }
           })
           .onActionEnd((event: GestureEvent) => {
@@ -9534,8 +9531,8 @@ struct Index {
             this.previewPanY = 0;
           }
         })
-        .onActionEnd(() => { this.settlePreviewZoom(); })
-        .onActionCancel(() => { this.settlePreviewZoom(); }))
+        .onActionEnd(() => { if (!this.previewClosing) { this.settlePreviewZoom(); } })
+        .onActionCancel(() => { if (!this.previewClosing) { this.settlePreviewZoom(); } }))
 
       // 图片序号：如 2 / 9
       if (this.previewUrls.length > 1) {
@@ -9547,6 +9544,7 @@ struct Index {
           .backgroundColor('#99000000')
           .borderRadius(14)
           .position({ left: 16, top: 14 })
+          .translate({ y: -12 * (1 - this.backdropAlpha) })
           .opacity(this.backdropAlpha)
           .hitTestBehavior(HitTestMode.None)
       }
@@ -9561,6 +9559,7 @@ struct Index {
       .width(36).height(36).borderRadius(18)
       .backgroundColor('#99000000')
       .position({ right: 16, top: 12 })
+      .translate({ y: -12 * (1 - this.backdropAlpha) })
       .opacity(this.backdropAlpha)
       .onClick(() => {
         this.closePreview();
@@ -9578,13 +9577,14 @@ struct Index {
                 .opacity(photo.index === this.previewIndex ? 1 : 0.72)
                 .border({ width: photo.index === this.previewIndex ? 2 : 0, color: '#FFFFFF' })
                 .scale({ x: photo.index === this.previewIndex ? 1.16 : 1, y: photo.index === this.previewIndex ? 1.16 : 1 })
-                .animation({ duration: this.animEnabled ? 160 : 0, curve: Curve.FastOutSlowIn })
+                .animation({ duration: this.animEnabled ? 260 : 0, curve: curves.interpolatingSpring(0, 1, 460, 30) })
             }.width(44).height(56).onClick(() => { this.previewJumpTo(photo.index); })
           }).key((url: string, i: number) => 'pv_thumb_' + i + '_' + url).virtualScroll()
         }
         .width('100%')
         .height(56)
         .position({ left: 0, bottom: 18 })
+        .translate({ y: 18 * (1 - this.backdropAlpha) })
         .listDirection(Axis.Horizontal)
         .contentStartOffset(this.previewStripPad()).contentEndOffset(this.previewStripPad())
         .cachedCount(2)

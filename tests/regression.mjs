@@ -792,19 +792,23 @@ test('profile lookup fills missing avatars only while still viewing the same ori
   page.detailReqSeq++;await task;assert.equal(page.detail.avatarUrl,'');
 });
 
-test('底栏：只在切换页面时触发三段回弹，关闭动画后不触发',()=>{
+test('底栏：只在切换页面时触发五段回弹和指南针旋转，关闭动画后不触发',()=>{
   const {page}=fixture();
   let runs=0;
   Object.assign(page,{activeTab:0,discoverLoaded:true,discoverPosts:[],animEnabled:true,
     getUIContext:()=>({keyframeAnimateTo(_,frames){
       runs++;
-      assert.deepEqual(Array.from(frames,f=>{f.event();return page.tabPulse}),[1,-0.35,0]);
+      assert.equal(frames.reduce((n,f)=>n+f.duration,0),530);
+      assert.deepEqual(Array.from(frames,f=>{
+        f.event();
+        return [page.tabPulse,page.tabOrbit,page.tabSpark];
+      }),[[-0.32,-18,0],[1,306,1],[-0.52,382,0.4],[0.24,353,0],[0,360,0]]);
     }})});
   page.switchTab(1);page.switchTab(1);
   assert.equal(runs,1);
   page.animEnabled=false;page.feed=[{}];page.storiesLoaded=true;page.switchTab(0);
   assert.equal(runs,1);
-  assert.equal(page.tabPulse,0);
+  assert.deepEqual([page.tabPulse,page.tabOrbit,page.tabSpark],[0,0,0]);
 });
 
 test('评论：按原始时间和点赞数排序，保留回复、不打乱源数据、无时间排后',()=>{
