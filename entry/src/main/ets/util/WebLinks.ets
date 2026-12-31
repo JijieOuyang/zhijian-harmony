@@ -60,16 +60,40 @@ export function compactBody(raw: string, address: string = '', title: string = '
 }
 
 export interface MentionRef {
+  original?: string;
   avatar?: string;
   name: string;
   username: string;
 }
 
 export interface TextPiece {
+  gap?: boolean;
   avatar?: string;
   value: string;
   mention: boolean;
   username: string;
+}
+
+// 网页端将提及写入 urlsInText。先替换显示用占位符，再提取普通网址，复制仍使用原始正文。
+export function mentionText(raw: string, people: MentionRef[] = []): string {
+  const linked = people.filter((p: MentionRef) => !!p.original && !!p.username)
+    .sort((a: MentionRef, b: MentionRef) => (b.original?.length ?? 0) - (a.original?.length ?? 0));
+  if (!linked.length) { return raw; }
+  let output = '';
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    for (const p of linked) {
+      const original = p.original || '';
+      if (!raw.startsWith(original, i)) { continue; }
+      if (original.startsWith('@') && (/[a-z0-9._%+-]/i.test(raw.charAt(i - 1)) ||
+        /[a-z0-9_-]/i.test(raw.charAt(i + original.length)))) { continue; }
+      output += raw.slice(start, i) + '\uE000' + people.indexOf(p).toString() + '\uE001';
+      i += original.length - 1;
+      start = i + 1;
+      break;
+    }
+  }
+  return output + raw.slice(start);
 }
 
 // 优先使用接口绑定的用户，昵称允许空格。纯文本提及由用户点击时再解析。
@@ -77,6 +101,18 @@ export function commentPieces(text: string, people: MentionRef[] = []): TextPiec
   const pieces: TextPiece[] = [];
   let start = 0;
   for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\uE000') {
+      const token = /^\uE000(\d+)\uE001/.exec(text.slice(i));
+      const person = token ? people[Number(token[1])] : undefined;
+      if (person?.original && token) {
+        if (start < i) { pieces.push({ value: text.slice(start, i), mention: false, username: '' }); }
+        const avatar = person.avatar || people.find((p: MentionRef) => p.username === person.username && !!p.avatar)?.avatar;
+        pieces.push({ value: '@' + person.name, mention: true, username: person.username, avatar: avatar });
+        i += token[0].length - 1;
+        start = i + 1;
+        continue;
+      }
+    }
     if (text[i] !== '@' || (i > 0 && /[a-z0-9._%+-]/i.test(text[i - 1]))) { continue; }
     const rest = text.slice(i + 1);
     let name = '';
@@ -111,7 +147,16 @@ export function commentPieces(text: string, people: MentionRef[] = []): TextPiec
     start = i + 1;
   }
   if (start < text.length) { pieces.push({ value: text.slice(start), mention: false, username: '' }); }
-  return pieces;
+  const spaced: TextPiece[] = [];
+  for (const part of pieces) {
+    if (part.mention || !part.value.includes('\n')) { spaced.push(part); continue; }
+    const lines = part.value.split(/(?:\r?\n[ \t]*)+/);
+    for (let n = 0; n < lines.length; n++) {
+      if (n > 0) { spaced.push({ value: '\n', gap: true, mention: false, username: '' }); }
+      if (lines[n]) { spaced.push({ value: lines[n], mention: false, username: '' }); }
+    }
+  }
+  return spaced;
 }
 
 export function mediaSite(url: string): string {

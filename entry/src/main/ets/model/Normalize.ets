@@ -1,4 +1,4 @@
-import { firstWebAddress } from '../util/WebLinks';
+import { firstWebAddress, mentionText } from '../util/WebLinks';
 import {
   ApiComment,
   ApiImage,
@@ -177,9 +177,29 @@ function mediaAddresses(media: ApiVideo | undefined | null, direct: string, link
   return urls;
 }
 
+function inlineMentions(links?: ApiLinkInfo[] | null): Mention[] {
+  const result: Mention[] = [];
+  for (const link of links ?? []) {
+    if (!link || textOr(link.type).toLowerCase() !== 'mention') { continue; }
+    const original = textOr(link.originalUrl).trim();
+    const path = textOr(link.url).split(/[?#]/)[0].replace(/\/+$/, '');
+    let username = path.slice(path.lastIndexOf('/') + 1);
+    try { username = decodeURIComponent(username); } catch (_) { continue; }
+    if (!username || /[\s/?#\\]/.test(username)) { continue; }
+    const title = textOr(link.title).trim().replace(/^@/, '');
+    const name = title || (original.startsWith('@') ? original.slice(1) : username);
+    result.push({ name: name, username: username, original: original, avatar: pickImageUrl(link.image) });
+  }
+  return result;
+}
+
+function firstLink(links?: ApiLinkInfo[] | null): ApiLinkInfo | undefined {
+  return links?.find((v: ApiLinkInfo) => !!v && (!v.type || v.type.toLowerCase() === 'link') && !!linkAddress(v));
+}
+
 function postMentions(post?: ApiPost | null): Mention[] {
-  const people: Mention[] = [];
-  if (!post || !post.content || !post.content.includes('@')) { return people; }
+  const people = inlineMentions(post?.urlsInText);
+  if (!post || !post.content || (!post.content.includes('@') && !people.length)) { return people; }
   for (const users of [post.mentionUsers, post.mentionedUsers, post.mentions, post.targetUsers, post.users]) {
     if (!Array.isArray(users)) { continue; }
     for (const person of users) {
@@ -271,12 +291,14 @@ export function toPostUi(post: ApiPost): PostUi {
     pinned = true;
   }
 
-  const targetLink = post.target?.linkInfo ?? post.target?.urlsInText?.[0];
-  const targetLinkUrl = linkAddress(targetLink) || firstWebAddress(targetContent);
-  const link = post.linkInfo ?? post.urlsInText?.[0] ?? targetLink;
+  const mentions = postMentions(post);
+  const targetMentions = postMentions(post.target);
+  const targetLink = post.target?.linkInfo ?? firstLink(post.target?.urlsInText);
+  const targetLinkUrl = linkAddress(targetLink) || firstWebAddress(mentionText(targetContent, targetMentions));
+  const link = post.linkInfo ?? firstLink(post.urlsInText) ?? targetLink;
   const media = post.video ?? post.target?.video;
   const linkTitle = textOr(link?.title).trim();
-  const linkUrl = linkAddress(link) || firstWebAddress(content);
+  const linkUrl = linkAddress(link) || firstWebAddress(mentionText(content, mentions));
   const host = (linkUrl.split('/')[2] ?? '').split(/[?#]/)[0];
   const sources = mediaAddresses(media, textOr(post.videoUrl) || textOr(post.target?.videoUrl), linkUrl);
   const videoUrl = sources[0] || '';
@@ -312,8 +334,10 @@ export function toPostUi(post: ApiPost): PostUi {
     targetId: textOr(post.target?.id),
     targetAuthorName: targetAuthorName || (post.target?.user ? original.screenName : ''),
     targetAuthorUsername: original.username || original.id,
-    mentions: postMentions(post),
-    targetMentions: postMentions(post.target),
+    mentions: mentions,
+    targetMentions: targetMentions,
+    targetTopicId: textOr(post.target?.topic?.id),
+    targetTopicName: textOr(post.target?.topic?.content),
     targetAvatarUrl: original.avatarUrl,
     targetLikeCount: post.target?.likeCount,
     targetCommentCount: post.target?.commentCount,
@@ -357,7 +381,8 @@ export function toCommentUi(comment: ApiComment, nested: boolean = false): Comme
       if (reply && reply.id) { replies.push(toCommentUi(reply, true)); }
     }
   }
-  const mentions: Mention[] = [];
+  const mentions = inlineMentions(comment.urlsInText);
+  const link = firstLink(comment.urlsInText);
   for (const person of comment.mentionUsers ?? comment.mentionedUsers ?? comment.targetUsers ?? []) {
     if (!person) { continue; }
     const username = textOr(person.username) || textOr(person.id);
@@ -371,8 +396,8 @@ export function toCommentUi(comment: ApiComment, nested: boolean = false): Comme
   return {
     id: textOr(comment.id),
     mentions: mentions,
-    linkTitle: textOr(comment.urlsInText?.[0]?.title),
-    linkUrl: linkAddress(comment.urlsInText?.[0]),
+    linkTitle: textOr(link?.title),
+    linkUrl: linkAddress(link),
     createdMillis: Number.isFinite(millis) ? millis : 0,
     imageUrls: images,
     replies: replies,

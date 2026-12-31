@@ -19,7 +19,7 @@ const names = [
   'dismissTopicPicker','openTopicPicker','searchComposeTopics','selectComposeTopic','clearComposeTopic',
   'saveComposeDraft','clearComposeDraft','rememberRecentTopic','submitPost','pickComposeImages','removeComposeImage',
   'submitStory','openRepost','closeRepost','submitRepost','toggleBookmark','bookmarkPhotos','fillSavedPhotos','setStoryAuthor','switchStoryGroup','isSaved','filteredBookmarks',
-  'confirmPhotoSave','saveLocalProfile','changeProfileField','closeProfileEditor','initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','resetSettings',
+  'confirmPhotoSave','saveAccountProfile','visitMention','startAvatarMove','cancelAvatarMove','changeProfileField','closeProfileEditor','initComposeState','albumUrls','albumRows','personalTopics','recommendedTopics','selectMeSection','navigationMaterial','surfaceBlur','applyTheme','applyAccent','resetSettings',
   'setShowStories','setAutoHideBar','previewWindow','previewThumbAt','previewStripPad','previewStripOffset',
   'targetTransform','revealPreview','finishPreview','closePreview','longPhotoHeight','recordPhotoSize','applyPreviewPan','commitPreviewIndex','previewJumpTo','settlePreviewSwipe','openFromThumb','toggleLikeItem','toggleCommentLike',
   'commentType','applyCommentLikeById','replyTo','loadActiveStoryComments','toggleStoryLike','changeStory','cancelCompose','confirmLogout','copyText','appVersion','copyStory','doSearch','saveSearches','supplementSearchTopics','openSearch','openSharedLink','closeStorySheet'
@@ -34,10 +34,11 @@ function fixture() {
     async get(k,d){return values.get(k)??d},async put(k,v){values.set(k,v)},async flush(){}
   };
   const Page=runInNewContext(code,{
-    ScrollAlign:{START:0},Color:{White:'#FFFFFF'},BlurStyle:{NONE:0,COMPONENT_THIN:1,COMPONENT_REGULAR:2,COMPONENT_ULTRA_THICK:3},
+    ScrollAlign:{START:0},LengthMetrics:{vp:value=>value},Color:{White:'#FFFFFF'},BlurStyle:{NONE:0,COMPONENT_THIN:1,COMPONENT_REGULAR:2,COMPONENT_ULTRA_THICK:3},
     uiMaterial:{ImmersiveStyle:{ULTRA_THIN:0,REGULAR:2,ULTRA_THICK:4},ImmersiveMaterial:class{constructor(options){Object.assign(this,options)}}},
     bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({versionName:'9.1.7'})},
     pasteboard:{createData:(_,v)=>v,getSystemPasteboard:()=>({setData:v=>api.copy(v)})},
+    NextFrame:class{constructor(cb){this.run=cb}},curves:{interpolatingSpring:()=>1},
     JikeApi:{get:()=>api}, setTimeout:fn=>timers.push(fn), clearTimeout(){}, Curve:{FastOutSlowIn:1},
     toPostUi:p=>p,copyUserUi:p=>({...p}),copyPost:p=>({...p}),emptyPostUi:()=>({}),
     preferences:{getPreferences:async()=>storage},
@@ -651,13 +652,32 @@ test('个人主页：相册末行均分余量，预览序号与原图对应',()=
     assert.equal(i,count);
   }
 });
-test('个人主页：切换三栏收起键盘、重置查询、不跳转，重复点击不重置',()=>{
+test('个人主页：首次切换沿用当前位置，返回分栏还原阅读位置，连续快滑丢弃旧帧',()=>{
   const {page}=fixture();
-  let top=0,more=0;
-  Object.assign(page,{meSection:0,bookmarkQuery:'abc',meScroller:{scrollToIndex(i){assert.equal(i,0);top++}},schedulePaging:()=>more++});
-  for(const n of [0,-1,2,2,3,1,0])page.selectMeSection(n);
-  assert.equal(top,3);assert.equal(more,2);
-  assert.equal(page.screen,'main');assert.equal(page.bookmarkQuery,'');assert.equal(page.meSection,0);
+  let y=420,more=0;
+  const frames=[],positions=[];
+  Object.assign(page,{meSection:0,sectionEpoch:0,sectionPositions:[-1,-1,-1],sectionRows:[-1,-1,-1],sectionInsets:[0,0,0],bookmarkQuery:'abc',
+    readOffset:()=>y,meScroller:{scrollTo({yOffset}){y=yOffset;positions.push(y)}},
+    getUIContext:()=>({postFrameCallback:f=>frames.push(f)}),schedulePaging:()=>more++});
+  page.selectMeSection(0);page.selectMeSection(-1);page.selectMeSection(1);
+  frames.shift().run();assert.equal(y,420);
+  y=723;page.selectMeSection(0);frames.shift().run();assert.equal(y,420);
+  page.selectMeSection(2);page.selectMeSection(1);
+  frames.splice(0).forEach(f=>f.run());
+  assert.deepEqual(positions,[420,420,723]);
+  assert.equal(more,3);assert.equal(page.bookmarkQuery,'abc');
+  assert.equal(page.screen,'main');assert.equal(page.meSection,1);
+});
+test('个人主页：虚拟列表重新估算总高度后仍按行与行内位置恢复',()=>{
+  const {page}=fixture(),frames=[],moves=[];
+  Object.assign(page,{meSection:0,sectionEpoch:0,statusInset:40,sectionPositions:[-1,-1,-1],
+    sectionRows:[-1,-1,-1],sectionInsets:[0,0,0],readOffset:()=>860,
+    meScroller:{getItemIndex:()=>3,getItemRect:()=>({height:470,y:-56}),
+      scrollTo:()=>{},scrollToIndex:(...args)=>moves.push(args)},
+    getUIContext:()=>({postFrameCallback:f=>frames.push(f)}),schedulePaging:()=>{}});
+  page.selectMeSection(1);frames.shift().run();
+  page.selectMeSection(0);frames.shift().run();
+  assert.deepEqual(JSON.parse(JSON.stringify(moves)),[[3,false,0,{extraOffset:96}]]);
 });
 test('收藏：点按写入，详情可读，取消后主页搜索结果同步清空',async()=>{
   const {page}=fixture();
@@ -866,14 +886,19 @@ test('长按照片仅明确选择保存后调用系统相册，重复长按及�
   const third=page.confirmPhotoSave('d');page.sessionEpoch++;confirm({index:1});await third;
   assert.deepEqual(saves,['c']);
 });
-test('本机资料编辑与隐藏项独立保存，写入失败回滚展示开关',async()=>{
-  const {page}=fixture();
-  const saved=new Map();
-  Object.assign(page,{profileDraft:[' A ','','武汉','摄影'],profileEditor:true,hiddenProfile:[],
+test('账号资料：只提交昵称和简介，回读核对成功后更新，展示项保持本机隔离',async()=>{
+  const {page,api}=fixture();
+  const saved=new Map(),writes=[];
+  const profile={id:'one',screenName:'甲',bio:'签名'};
+  api.getProfile=async()=>({...profile});
+  api.editProfile=async(name,bio)=>{writes.push([name,bio]);profile.screenName=name;profile.bio=bio};
+  Object.assign(page,{profileBeforeEdit:['甲','签名','',''],profileDraft:[' 乙 ','','武汉','摄影'],profileEditor:true,hiddenProfile:[],
     composePrefs:{put:(k,v)=>saved.set(k,v),flush:async()=>{}}});
-  await page.saveLocalProfile();
+  await page.saveAccountProfile();
   assert.equal(page.profileEditor,false);
-  assert.equal(saved.get('profile_local_v1')[0],'A');
+  assert.deepEqual(writes,[['乙','']]);
+  assert.equal(page.profile.screenName,'乙');
+  assert.deepEqual([...saved.get('profile_local_v1')],['','','武汉','摄影']);
   await page.changeProfileField('所在地',false);
   assert.deepEqual([...saved.get('profile_hidden_v1')],['所在地']);
   page.composePrefs.flush=async()=>{throw Error('disk')};
@@ -884,7 +909,7 @@ test('本机资料编辑与隐藏项独立保存，写入失败回滚展示开�
 test('提及卡片：正文与评论共用头像、昵称、主题底色和点击跳转',()=>{
   const chip=method('MentionChip');
   assert.match(chip,/ContainerSpan\(\)/);
-  assert.match(chip,/ImageSpan\(piece.avatar\)/);
+  assert.match(chip,/ImageSpan\(piece.avatar/);
   assert.match(chip,/textBackgroundStyle/);
   assert.ok(chip.split('this.visitMention(piece)').length >= 4);
   for(const view of ['CommentText','CompactText'])assert.match(method(view),/this\.MentionChip\(piece\)/);
@@ -920,4 +945,74 @@ test('状态点赞：快速翻页后按动态去重，后发请求先成功，�
   assert.equal(page.activeStory().liked,true);
   assert.equal(page.activeStory().likeCount,9);
   assert.equal(page.pendingStoryLikes.size,0);
+});
+
+test('账号保存：服务端拒绝、回读不同、其他设备改名、账号切换均不显示成功',async()=>{
+  for (const mode of ['fail','different','conflict','stale']){
+    const {page,api,messages}=fixture();
+    let writes=0;
+    Object.assign(page,{profileBeforeEdit:['甲','签名','',''],profileDraft:['乙','签名','',''],profileEditor:true});
+    api.getProfile=async()=>({id:'one',screenName:mode==='conflict'?'丙':'甲',bio:'签名'});
+    api.editProfile=async(name,bio)=>{
+      writes++;assert.equal(name,'乙');assert.equal(bio,undefined);
+      if(mode==='fail')throw Error('拒绝');
+      if(mode==='stale')page.sessionEpoch++;
+    };
+    await page.saveAccountProfile();
+    assert.equal(page.profileEditor,true);
+    assert.equal(page.profileDraft[0],'乙');
+    assert.equal(writes,mode==='conflict'?0:1);
+    assert.ok(!messages.includes('账号资料已更新'));
+  }
+});
+test('提及：账号绑定直达，纯文本重名显示候选，取消时不误跳',async()=>{
+  const {page,api}=fixture();
+  const calls=[];
+  Object.assign(page,{detail:{id:'p'},mentionFaces:new Map(),mentionSeq:0,openUser:id=>calls.push(id)});
+  api.searchMentionUsers=async()=>[{username:'a',screenName:'同名'},{username:'b',screenName:'同名'}];
+  page.getUIContext=()=>({getPromptAction:()=>({showActionMenu:async()=>({index:1})})});
+  await page.visitMention({value:'@同名',username:'bound'});
+  await page.visitMention({value:'@同名',username:''});
+  page.getUIContext=()=>({getPromptAction:()=>({showActionMenu:async()=>{throw Error('cancel')}})});
+  await page.visitMention({value:'@同名',username:''});
+  assert.deepEqual(calls,['bound','b']);
+});
+test('头像转场：从点击区域中心移动到实测坐标，快速返回取消旧帧',()=>{
+  const {page}=fixture();
+  let frame,finish;
+  const ui={postFrameCallback:f=>frame=f,px2vp:n=>n/2,
+    getComponentUtils:()=>({getRectangleById:()=>({windowOffset:{x:60,y:254},size:{width:112}})}),
+    animateTo:(args,cb)=>{finish=args.onFinish;cb()}};
+  Object.assign(page,{screen:'user',pageOriginX:2,pageOriginY:4,avatarSequence:0,areaNumber:Number,getUIContext:()=>ui});
+  const area={width:36,globalPosition:{x:88,y:560}};
+  page.startAvatarMove(area,'a','甲');
+  assert.deepEqual([page.avatarX,page.avatarY],[76,546]);
+  frame.run();assert.deepEqual([page.avatarX,page.avatarY,page.avatarScale],[28,123,1]);
+  finish();assert.equal(page.avatarMoving,false);
+  page.startAvatarMove(area,'b','乙');page.cancelAvatarMove();frame.run();
+  assert.equal(page.avatarMoving,false);
+});
+test('头像转场等到目标行完成布局，始终取不到尺寸时恢复显示',()=>{
+  const {page}=fixture(),frames=[];
+  let width=0,started=0;
+  const ui={postFrameCallback:f=>frames.push(f),px2vp:n=>n,
+    getComponentUtils:()=>({getRectangleById:()=>({windowOffset:{x:16,y:123},size:{width}})}),
+    animateTo:(args,cb)=>{started++;cb();args.onFinish()}};
+  Object.assign(page,{screen:'user',pageOriginX:0,pageOriginY:0,avatarSequence:0,areaNumber:Number,getUIContext:()=>ui});
+  const area={width:36,globalPosition:{x:24,y:560}};
+  page.startAvatarMove(area,'a','甲');
+  frames.shift().run();assert.equal(started,0);assert.equal(page.avatarMoving,true);
+  width=56;frames.shift().run();assert.equal(started,1);assert.equal(page.avatarMoving,false);
+  width=0;page.startAvatarMove(area,'b','乙');
+  for(let i=0;i<5;i++)frames.shift().run();
+  assert.equal(started,1);assert.equal(page.avatarMoving,false);assert.equal(frames.length,0);
+});
+test('主页移除常发圈子，话题在正文后，动态与评论均使用两端对齐',()=>{
+  assert.doesNotMatch(method('MeView'),/常发圈子/);
+  assert.doesNotMatch(method('ProfilePreferences'),/常发圈子/);
+  for(const name of ['CommentText','CompactText'])assert.match(method(name),/TextAlign.JUSTIFY/);
+  for(const name of ['PostCard','DetailView']){
+    const view=method(name);
+    assert.ok(view.indexOf('this.PostTopic(')>view.indexOf('this.CompactText('));
+  }
 });

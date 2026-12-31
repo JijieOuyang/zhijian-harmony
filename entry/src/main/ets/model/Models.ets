@@ -70,6 +70,7 @@ export interface ApiTopic extends TopicFields {
 }
 
 export interface ApiLinkInfo {
+  type?: string;
   coverUrl?: string;
   thumbnailUrl?: string;
   imageUrl?: string;
@@ -196,6 +197,8 @@ export interface ApiNotification {
 export interface PostUi {
   mentions?: Mention[];
   targetMentions?: Mention[];
+  targetTopicId?: string;
+  targetTopicName?: string;
   id: string;
   type: string;
   content: string;
@@ -282,6 +285,7 @@ export interface TopicUi {
 }
 
 export interface Mention {
+  original?: string;
   avatar?: string;
   name: string;
   username: string;

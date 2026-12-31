@@ -2,14 +2,14 @@ import { AccentPicker, BranchBirds, paletteFor } from './Brand';
 import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { resourceManager } from '@kit.LocalizationKit';
-import { FrameCallback, curves, KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
+import { LengthMetrics, FrameCallback, promptAction, curves, KeyboardAvoidMode, uiMaterial, window } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { connection, http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { webview } from '@kit.ArkWeb';
 import { WebPreview } from './WebPreview';
-import { CompactBody, WebLink, TextPiece, commentPieces, mediaSite, addressHost, compactBody, isWebAddress, PROJECT_ADDRESS } from '../util/WebLinks';
+import { CompactBody, WebLink, TextPiece, MentionRef, commentPieces, mentionText, mediaSite, addressHost, compactBody, isWebAddress, PROJECT_ADDRESS } from '../util/WebLinks';
 import { JikeApi } from '../service/JikeApi';
 import { toPostUi } from '../model/Normalize';
 import { CommentUi, FeedPage, NoticeUi, PostUi, StoryGroupUi, StoryUi, TopicUi, UserUi, VisitorRecordUi } from '../model/Models';
@@ -165,6 +165,7 @@ function copyPost(p: PostUi): PostUi {
     content: p.content,
     mentions: p.mentions,
     targetMentions: p.targetMentions,
+    targetTopicName: p.targetTopicName, targetTopicId: p.targetTopicId,
     createdAt: p.createdAt,
     timeText: p.timeText,
     authorName: p.authorName,
@@ -419,6 +420,10 @@ struct Index {
   @State sectionOffset: number = 0;
   @State sectionOpacity: number = 1;
   private sectionEpoch: number = 0;
+  private sectionPositions: number[] = [-1, -1, -1];
+  private sectionRows: number[] = [-1, -1, -1];
+  private sectionInsets: number[] = [0, 0, 0];
+  private profileBeforeEdit: string[] = [];
   @State profileFields: string[] = [];
   @State hiddenProfile: string[] = [];
   @State profileEditor: boolean = false;
@@ -603,6 +608,16 @@ struct Index {
   @State topicInfo: TopicUi | null = null;
   @State topicExpanded: boolean = false;
   private mentionSeq: number = 0;
+  @State mentionFaces: Map<string, string> = new Map<string, string>();
+  private mentionQueue: string[] = [];
+  private fetchingFaces: Set<string> = new Set<string>();
+  @State avatarMoving: boolean = false;
+  @State avatarX: number = 0;
+  @State avatarY: number = 0;
+  @State avatarScale: number = 1;
+  @State avatarPicture: string = '';
+  @State avatarLabel: string = '';
+  private avatarSequence: number = 0;
   @State topicPosts: PostUi[] = [];
   @State topicLoading: boolean = false;
   @State topicLoadingMore: boolean = false;
@@ -1485,6 +1500,11 @@ struct Index {
     this.userListSeq++;
     this.composeTopicSearchSeq++;
     this.accountKey = '';
+    this.mentionSeq++;
+    this.mentionFaces.clear();
+    this.mentionQueue = [];
+    this.fetchingFaces.clear();
+    this.cancelAvatarMove();
     this.preferencesReady = null;
     this.composePrefs = null;
     this.profileFields = [];
@@ -1507,6 +1527,10 @@ struct Index {
     this.recentSearches = [];
     this.bookmarks = [];
     this.fetchingSaved.clear();
+    this.sectionPositions = [-1, -1, -1];
+    this.sectionRows = [-1, -1, -1];
+    this.sectionInsets = [0, 0, 0];
+    this.profileBeforeEdit = [];
     this.meSection = 0;
     this.bookmarkWriting = false;
     this.composeTopicId = '';
@@ -1947,7 +1971,7 @@ struct Index {
     this.storyCommentsLoading = false;
   }
 
-  private openUserFromStory(username: string, screenName: string): void {
+  private openUserFromStory(username: string, screenName: string, photo: string = '', area?: Area): void {
     if (username === '') {
       this.toast('无法查看该用户');
       return;
@@ -1956,7 +1980,7 @@ struct Index {
     const epoch = this.sessionEpoch;
     setTimeout(() => {
       if (epoch === this.sessionEpoch && this.screen === 'main' && !this.storyOpen) {
-        this.openUser(username, screenName);
+        this.openUser(username, screenName, photo, area);
       }
     }, this.animEnabled ? 220 : 0);
   }
@@ -2201,6 +2225,8 @@ struct Index {
     if (!known) {
       original.content = source.targetContent;
       original.mentions = source.targetMentions;
+      original.topicId = source.targetTopicId || '';
+      original.topicName = source.targetTopicName || '';
       original.imageUrls = source.targetImageUrls.slice();
       original.linkTitle = source.targetLinkTitle || '';
       original.linkUrl = source.targetLinkUrl || '';
@@ -3924,12 +3950,59 @@ struct Index {
     }
   }
 
-  private openUser(username: string, screenName: string): void {
+  private cancelAvatarMove(): void {
+    this.avatarSequence++;
+    this.avatarMoving = false;
+    this.avatarPicture = '';
+    this.avatarLabel = '';
+  }
+
+  private startAvatarMove(area: Area, url: string, name: string): void {
+    const ui = this.getUIContext();
+    const seq = this.avatarSequence;
+    const size = this.areaNumber(area.width);
+    const x = this.areaNumber(area.globalPosition.x ?? 0) - this.pageOriginX;
+    const y = this.areaNumber(area.globalPosition.y ?? 0) - this.pageOriginY;
+    if (!Number.isFinite(x + y + size) || size < 1 || size > 96) { return; }
+    this.avatarPicture = url;
+    this.avatarLabel = name;
+    this.avatarScale = size / 56;
+    this.avatarX = x + size / 2 - 28;
+    this.avatarY = y + size / 2 - 28;
+    this.avatarMoving = true;
+    // 首帧回调有时先于目标 ListItem 的布局，等到有真实尺寸再开始移动。
+    let retries = 4;
+    const move = (): void => {
+      if (seq !== this.avatarSequence) { return; }
+      if (this.screen !== 'user') { this.cancelAvatarMove(); return; }
+      try {
+        const dest = ui.getComponentUtils().getRectangleById('userProfileAvatar');
+        if (dest.size.width <= 0) {
+          if (retries-- > 0) { ui.postFrameCallback(new NextFrame(move)); }
+          else { this.cancelAvatarMove(); }
+          return;
+        }
+        const left = ui.px2vp(dest.windowOffset.x) - this.pageOriginX;
+        const top = ui.px2vp(dest.windowOffset.y) - this.pageOriginY;
+        ui.animateTo({ duration: 410, curve: curves.interpolatingSpring(0, 1, 270, 30),
+          onFinish: () => { if (seq === this.avatarSequence) { this.cancelAvatarMove(); } }
+        }, () => {
+          this.avatarX = left;
+          this.avatarY = top;
+          this.avatarScale = 1;
+        });
+      } catch (_) { this.cancelAvatarMove(); }
+    };
+    ui.postFrameCallback(new NextFrame(move));
+  }
+
+  private openUser(username: string, screenName: string, photo: string = '', area?: Area): void {
     if (username === '') {
       this.toast('无法查看该用户');
       return;
     }
     this.blurInput();
+    this.cancelAvatarMove();
     this.rememberLayer('user');
     this.userReqSeq = this.userReqSeq + 1;
     const seq: number = this.userReqSeq;
@@ -3937,6 +4010,7 @@ struct Index {
     this.userProfile.username = username;
     this.userRefreshing = false;
     this.userProfile.screenName = screenName;
+    this.userProfile.avatarUrl = photo;
     this.userLoading = true;
     this.userError = '';
     this.userFollowBusy = false;
@@ -3949,6 +4023,7 @@ struct Index {
     this.userPostsCursor = null;
     this.userPostsSeq = this.userPostsSeq + 1;
     this.pushStack('user');
+    if (area && this.animEnabled) { this.startAvatarMove(area, photo, screenName); }
     try {
       this.userScroller.scrollToIndex(0, false);
     } catch (err) {
@@ -4252,6 +4327,7 @@ struct Index {
     this.userReqSeq = this.userReqSeq + 1;
     this.userPostsSeq = this.userPostsSeq + 1;
     this.userRefreshing = false;
+    this.cancelAvatarMove();
     this.closeTopLayer('user');
   }
 
@@ -4792,6 +4868,13 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(38)
+      }
+      if (this.avatarMoving && this.screen === 'user') {
+        Stack() { this.UserAvatar(this.avatarPicture, this.avatarLabel, 56) }
+          .width(56).height(56).position({ x: 0, y: 0 })
+          .translate({ x: this.avatarX, y: this.avatarY })
+          .scale({ x: this.avatarScale, y: this.avatarScale })
+          .hitTestBehavior(HitTestMode.None).zIndex(35)
       }
       if (this.screen === 'settings' && this.profileEditor) {
         Stack({ alignContent: Alignment.Bottom }) {
@@ -6044,7 +6127,8 @@ struct Index {
     const shared = item.targetLinkUrl && item.targetLinkUrl === item.linkUrl;
     const address = quoted ? item.targetLinkUrl : (shared ? '' : item.linkUrl);
     const title = quoted ? item.targetLinkTitle : (shared ? '' : item.linkTitle);
-    const body = compactBody(quoted ? item.targetContent : item.content, address, title, item.videoUrl);
+    const raw = mentionText(quoted ? item.targetContent : item.content, quoted ? item.targetMentions : item.mentions);
+    const body = compactBody(raw, address, title, item.videoUrl);
     body.mentions = quoted ? item.targetMentions : item.mentions;
     for (const link of body.links) {
       if (link.address === address) {
@@ -6055,35 +6139,96 @@ struct Index {
     return body;
   }
 
-  private async visitMention(piece: TextPiece): Promise<void> {
-    const name = piece.value.slice(1);
+  // 仅在含提及的正文可见时补头像，同一账号合并请求，切换账号后丢弃旧响应。
+  private queueMentionFaces(people?: MentionRef[]): void {
+    if (!people || this.offline) { return; }
+    for (const p of people) {
+      const id = p.username;
+      if (!id || p.avatar || this.mentionFaces.has(id) || this.fetchingFaces.has(id) ||
+        this.mentionQueue.includes(id) || this.mentionQueue.length >= 40) { continue; }
+      this.mentionQueue.push(id);
+    }
+    this.loadMentionFaces();
+  }
+
+  private loadMentionFaces(): void {
+    const epoch = this.sessionEpoch;
+    while (this.mentionQueue.length && this.fetchingFaces.size < 3) {
+      const username = this.mentionQueue.shift() || '';
+      if (!username) { continue; }
+      this.fetchingFaces.add(username);
+      JikeApi.get().getProfile(username).then((u: UserUi) => {
+        if (epoch !== this.sessionEpoch || (u.username !== username && u.id !== username)) { return; }
+        if (this.mentionFaces.size >= 150) { this.mentionFaces.clear(); }
+        this.mentionFaces.set(username, u.avatarUrl);
+      }).catch(() => {}).finally(() => {
+        if (epoch !== this.sessionEpoch) { return; }
+        this.fetchingFaces.delete(username);
+        this.loadMentionFaces();
+      });
+    }
+  }
+
+  private async visitMention(piece: TextPiece, area?: Area): Promise<void> {
+    let name = piece.value.slice(1);
     let username = piece.username;
+    let photo = piece.avatar || this.mentionFaces.get(username) || '';
     const token = ++this.mentionSeq;
     const epoch = this.sessionEpoch;
     const story = this.storyOpen;
     const screen = this.screen;
     const detail = this.detail.id;
+    const current = (): boolean => token === this.mentionSeq && epoch === this.sessionEpoch && screen === this.screen &&
+      story === this.storyOpen && detail === this.detail.id;
     if (!username) {
-      try {
-        const result = await JikeApi.get().search(name);
-        if (token !== this.mentionSeq || epoch !== this.sessionEpoch || screen !== this.screen ||
-          story !== this.storyOpen || detail !== this.detail.id) { return; }
-        const matches = result.users.filter((u: UserUi) => u.screenName === name || u.username === name);
-        if (matches.length === 1) { username = matches[0].username || matches[0].id; }
-      } catch (_) { this.toast('暂时无法查询该用户'); return; }
+      let users: UserUi[] = [];
+      try { users = await JikeApi.get().searchMentionUsers(name); } catch (_) {}
+      if (!current()) { return; }
+      if (!users.length) {
+        try { users = (await JikeApi.get().search(name)).users; }
+        catch (_) { if (current()) { this.toast('暂时无法查询该用户'); } return; }
+      }
+      if (!current()) { return; }
+      const seen = new Set<string>();
+      const unique: UserUi[] = [];
+      for (const u of users) {
+        const id = u.username || u.id;
+        if (id && !seen.has(id)) { unique.push(u); seen.add(id); }
+      }
+      const exact = unique.filter((u: UserUi) => u.screenName === name || u.username === name);
+      const choices = exact.length ? exact : unique;
+      if (!choices.length) { this.toast('未找到对应账号，可能已更名'); return; }
+      let index = 0;
+      if (exact.length !== 1) {
+        try {
+          const buttons: promptAction.ActionMenuOptions = {
+            title: '请选择要查看的账号',
+            buttons: [{ text: choices[0].screenName + '  @' + (choices[0].username || choices[0].id), color: this.accentInk() }]
+          };
+          for (let i = 1; i < Math.min(6, choices.length); i++) {
+            const u = choices[i];
+            buttons.buttons.push({ text: u.screenName + '  @' + (u.username || u.id), color: this.accentInk() });
+          }
+          const answer = await this.getUIContext().getPromptAction().showActionMenu(buttons);
+          index = answer.index;
+        } catch (_) { return; }
+      }
+      if (!current() || !choices[index] || index < 0) { return; }
+      username = choices[index].username || choices[index].id;
+      name = choices[index].screenName;
+      photo = choices[index].avatarUrl;
     }
-    if (!username) { this.toast('无法唯一确定该用户'); return; }
-    if (story) { this.openUserFromStory(username, name); }
-    else { this.openUser(username, name); }
+    if (story) { this.openUserFromStory(username, name, photo, area); }
+    else { this.openUser(username, name, photo, area); }
   }
 
   @Builder
   MentionChip(piece: TextPiece) {
     ContainerSpan() {
       Span('\u2002').onClick(() => { this.visitMention(piece); })
-      if (piece.avatar) {
-        ImageSpan(piece.avatar).width(18).height(18).objectFit(ImageFit.Cover).borderRadius(9)
-          .verticalAlign(ImageSpanAlignment.CENTER).onClick(() => { this.visitMention(piece); })
+      if (piece.avatar || this.mentionFaces.get(piece.username)) {
+        ImageSpan(piece.avatar || this.mentionFaces.get(piece.username) || '').width(18).height(18).objectFit(ImageFit.Cover).borderRadius(9)
+          .verticalAlign(ImageSpanAlignment.CENTER).onClick((e: ClickEvent) => { this.visitMention(piece, e.target.area); })
       } else {
         Span(Array.from(piece.value.slice(1))[0] || '友').fontSize(11).fontWeight(FontWeight.Bold)
           .fontColor(this.accentInk()).onClick(() => { this.visitMention(piece); })
@@ -6101,17 +6246,22 @@ struct Index {
           .fontColor(this.accentInk()).fontWeight(FontWeight.Medium)
           .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
       }
-      ForEach(commentPieces(compactBody(c.content, c.linkUrl, c.linkTitle).text, c.mentions), (piece: TextPiece) => {
+      ForEach(commentPieces(compactBody(mentionText(c.content, c.mentions), c.linkUrl, c.linkTitle).text, c.mentions), (piece: TextPiece) => {
         if (piece.mention) {
           this.MentionChip(piece)
+        } else if (piece.gap) {
+          Span('\n')
+          Span('\u200B\n').fontSize(5).lineHeight(6)
         } else {
           Span(piece.value)
         }
       }, (piece: TextPiece, i: number) => JSON.stringify([i, piece.value, piece.username, piece.avatar]))
     }.fontSize(reply ? 14 : 15).lineHeight(reply ? 22 : 24).width('100%')
+      .textAlign(TextAlign.JUSTIFY).wordBreak(WordBreak.BREAK_WORD)
       .fontColor(this.tc(reply ? '#444444' : '#111111')).copyOption(CopyOptions.LocalDevice)
+      .onVisibleAreaChange([0], (shown: boolean) => { if (shown) { this.queueMentionFaces(c.mentions); } })
       .onClick(() => { if (reply) { this.replyTo(c); } })
-    this.CompactText(compactBody(c.content, c.linkUrl, c.linkTitle), true, true, true)
+    this.CompactText(compactBody(mentionText(c.content, c.mentions), c.linkUrl, c.linkTitle), true, true, true)
   }
 
   @Builder
@@ -6121,15 +6271,20 @@ struct Index {
         ForEach(commentPieces(body.text, body.mentions), (piece: TextPiece) => {
           if (piece.mention) {
             this.MentionChip(piece)
+          } else if (piece.gap) {
+            Span('\n')
+            Span('\u200B\n').fontSize(5).lineHeight(6)
           } else {
             Span(piece.value)
           }
         }, (piece: TextPiece, i: number) => JSON.stringify([i, piece.value, piece.username, piece.avatar]))
       }.fontSize(quoted ? (expanded ? 14 : 13) : 16)
+        .width('100%').textAlign(TextAlign.JUSTIFY).wordBreak(WordBreak.BREAK_WORD)
         .lineHeight(quoted ? 21 : 24).margin({ top: quoted ? 4 : 8 }).constraintSize({ maxWidth: '100%' })
         .maxLines(expanded ? 10000 : (quoted ? 4 : 10)).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor(this.tc(quoted && !expanded ? '#555555' : '#111111'))
         .copyOption(expanded ? CopyOptions.LocalDevice : CopyOptions.None)
+        .onVisibleAreaChange([0], (shown: boolean) => { if (shown) { this.queueMentionFaces(body.mentions); } })
     }
     ForEach(body.links, (link: WebLink) => {
       if (!comment || mediaSite(link.address)) {
@@ -6215,9 +6370,26 @@ struct Index {
   }
 
   @Builder
+  PostTopic(id: string, name: string) {
+    if (id && name) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          Text('#').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.accentInk())
+          Text(name).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.accentInk())
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '80%' })
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(11).fontColor([this.accentInk()])
+        }
+      }.height(34).padding({ left: 12, right: 10 }).borderRadius(12).backgroundColor(this.accentSoftBg())
+        .margin({ top: 9 }).accessibilityText('打开话题 ' + name)
+        .onClick(() => { this.openTopic(id, name); })
+    }
+  }
+
+  @Builder
   OriginalHeader(item: PostUi) {
     Row({ space: 7 }) {
-      this.UserAvatar(item.targetAvatarUrl || '', item.targetAuthorName || '即友', 24)
+      Stack() { this.UserAvatar(item.targetAvatarUrl || '', item.targetAuthorName || '即友', 24) }
+        .onClick((e: ClickEvent) => { this.openUser(item.targetAuthorUsername || '', item.targetAuthorName, item.targetAvatarUrl || '', e.target.area); })
       Text(item.targetAuthorName || '即友').fontSize(13).fontWeight(FontWeight.Medium)
         .fontColor(this.tc('#111111')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text('原动态 ›').fontSize(12).fontColor(this.accentInk())
@@ -6247,8 +6419,8 @@ struct Index {
         Stack() {
           this.UserAvatar(item.avatarUrl, item.authorName, 36)
         }
-        .onClick(() => {
-          this.openUser(item.authorUsername, item.authorName);
+        .onClick((event: ClickEvent) => {
+          this.openUser(item.authorUsername, item.authorName, item.avatarUrl, event.target.area);
         })
         Column() {
           Text(item.authorName === '' ? '即友' : item.authorName)
@@ -6258,17 +6430,6 @@ struct Index {
             .onClick(() => {
               this.openUser(item.authorUsername, item.authorName);
             })
-          if (item.topicName !== '') {
-            Text('#' + item.topicName)
-              .fontSize(13)
-              .fontColor(this.accentInk())
-              .margin({ top: 2 })
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .onClick(() => {
-                this.openTopic(item.topicId, item.topicName);
-              })
-          }
         }
         .alignItems(HorizontalAlign.Start)
         .margin({ left: 8 })
@@ -6295,6 +6456,7 @@ struct Index {
         this.CompactText(this.postBody(item, false), false, false)
       }
 
+      this.PostTopic(item.topicId, item.topicName)
       if (item.imageUrls.length > 0) {
         this.ImageGrid(item.imageUrls, item.imageAspects, item.id, scope, item.thumbnailUrls ?? [])
       }
@@ -6303,6 +6465,7 @@ struct Index {
         Column() {
           this.OriginalHeader(item)
           this.CompactText(this.postBody(item, true), true, false)
+          this.PostTopic(item.targetTopicId || '', item.targetTopicName || '')
           this.OriginalStats(item)
         }
         .width('100%').padding(10).margin({ top: 8 }).backgroundColor(this.pc('#F4F4F6', '#2C2C2E')).borderRadius(8)
@@ -6360,7 +6523,7 @@ struct Index {
     Row({ space: 11 }) {
       Stack() { this.UserAvatar(c.authorAvatar, c.authorName, 36) }
         .accessibilityText('用户主页')
-        .onClick(() => { this.openUser(c.authorUsername, c.authorName); })
+        .onClick((e: ClickEvent) => { this.openUser(c.authorUsername, c.authorName, c.authorAvatar, e.target.area); })
       Column() {
         Row({ space: 6 }) {
           Text(c.authorName || '即友').fontSize(14).fontWeight(FontWeight.Medium)
@@ -6443,8 +6606,8 @@ struct Index {
                     this.UserAvatar(author.avatarUrl, author.authorName, 40)
                   }, (author: PostUi) => JSON.stringify([author.id, author.authorName, author.avatarUrl]))
                 }
-                .onClick(() => {
-                  this.openUser(this.detail.authorUsername, this.detail.authorName);
+                .onClick((event: ClickEvent) => {
+                  this.openUser(this.detail.authorUsername, this.detail.authorName, this.detail.avatarUrl, event.target.area);
                 })
                 Column() {
                   Text(this.detail.authorName).fontSize(16).fontWeight(FontWeight.Bold)
@@ -6452,18 +6615,6 @@ struct Index {
                     .onClick(() => {
                       this.openUser(this.detail.authorUsername, this.detail.authorName);
                     })
-                  if (this.detail.topicName !== '') {
-                    Text('#' + this.detail.topicName)
-                      .fontSize(12)
-                      .fontColor(this.accentInk())
-                      .margin({ top: 2 })
-                      .onTouch((event: TouchEvent) => {
-                        event.stopPropagation();
-                      })
-                      .onClick(() => {
-                        this.openTopic(this.detail.topicId, this.detail.topicName);
-                      })
-                  }
                 }
                 .alignItems(HorizontalAlign.Start)
                 .margin({ left: 10 })
@@ -6496,11 +6647,12 @@ struct Index {
               }
               ForEach([this.detail], (post: PostUi) => {
                 this.CompactText(this.postBody(post, false), false, true)
+                this.PostTopic(post.topicId, post.topicName)
                 this.VideoCard(post)
                 if (post.imageUrls.length > 0) {
                   this.ImageGrid(post.imageUrls, post.imageAspects, 'detail_' + post.id, 'detail', post.thumbnailUrls ?? [])
                 }
-              }, (post: PostUi) => JSON.stringify([post.id, post.content, post.mentions, post.linkTitle, post.linkUrl,
+              }, (post: PostUi) => JSON.stringify([post.id, post.content, post.mentions, post.topicId, post.topicName, post.linkTitle, post.linkUrl,
                 post.targetLinkUrl, post.hasVideo, post.videoUrl, post.videoCover, post.imageUrls, post.thumbnailUrls, post.imageAspects]))
 
               if (this.detail.targetId || this.detail.targetImageUrls.length > 0 || this.detail.targetContent !== '' || this.detail.targetAuthorName !== '') {
@@ -6509,6 +6661,7 @@ struct Index {
                   ForEach([this.postBody(this.detail, true)], (body: CompactBody) => {
                     this.CompactText(body, true, true)
                   }, (body: CompactBody) => JSON.stringify(body))
+                  this.PostTopic(this.detail.targetTopicId || '', this.detail.targetTopicName || '')
                   if (this.detail.targetImageUrls.length > 0) {
                     Flex({ wrap: FlexWrap.Wrap }) {
                       ForEach(this.detail.targetImageUrls, (url: string, index: number) => {
@@ -6754,7 +6907,8 @@ struct Index {
             ForEach(this.sortedComments(this.storyComments, this.storyOrder), (c: CommentUi) => {
               ListItem() {
                 Row({ space: 11 }) {
-                  this.UserAvatar(c.authorAvatar, c.authorName, 36)
+                  Stack() { this.UserAvatar(c.authorAvatar, c.authorName, 36) }
+                    .onClick((e: ClickEvent) => { this.openUserFromStory(c.authorUsername, c.authorName, c.authorAvatar, e.target.area); })
                   Column({ space: 6 }) {
                     Text(c.authorName || '即友').fontSize(14).fontWeight(FontWeight.Medium)
                       .fontColor(this.tc('#555555')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -6883,6 +7037,10 @@ struct Index {
                 .scale({ x: this.storyAvatarY === 0 ? 1 : 1.22, y: this.storyAvatarY === 0 ? 1 : 1.22 })
                 .translate({ x: this.storyAvatarX, y: this.storyAvatarY })
             }.width(28).height(28).id('storyAuthor')
+              .onClick((event: ClickEvent) => {
+                this.openUserFromStory(this.activeStory().username || this.storyViewerUserId, this.storyViewerName,
+                  this.storyViewerAvatar, event.target.area);
+              })
             Column() {
               Text(this.storyViewerName === '' ? '即友' : this.storyViewerName)
                 .fontSize(14)
@@ -7625,7 +7783,8 @@ struct Index {
                   .fontColor(this.tc('#111111'))
                 ForEach(this.searchUsers, (u: UserUi) => {
                   Row() {
-                    this.UserAvatar(u.avatarUrl, u.screenName, 36)
+                    Stack() { this.UserAvatar(u.avatarUrl, u.screenName, 36) }
+                      .onClick((e: ClickEvent) => { this.openUser(u.username || u.id, u.screenName, u.avatarUrl, e.target.area); })
                     Column() {
                       Text(u.screenName).fontSize(14).fontWeight(FontWeight.Medium)
                         .fontColor(this.tc('#111111'))
@@ -8134,7 +8293,7 @@ struct Index {
                 Row() {
                 Stack() { this.UserAvatar(n.actorAvatar, n.actorName === '' ? '即友' : n.actorName, 36) }
                   .accessibilityText('用户主页')
-                  .onClick(() => { this.openUser(n.actorUsername, n.actorName); })
+                  .onClick((e: ClickEvent) => { this.openUser(n.actorUsername, n.actorName, n.actorAvatar, e.target.area); })
                   Column() {
                     Row() {
                       Text(n.actorName === '' ? '即友' : n.actorName).fontSize(14).fontWeight(FontWeight.Medium)
@@ -8259,24 +8418,72 @@ struct Index {
     if (this.profileSaving) { return; }
     this.blurInput();
     this.profileEditor = false;
+    this.profileBeforeEdit = [];
     this.profileDraft = [];
   }
 
-  private async saveLocalProfile(): Promise<void> {
-    const store = this.composePrefs;
-    if (!store || this.profileSaving) { return; }
+  private async saveAccountProfile(): Promise<void> {
+    if (this.profileSaving || !this.profileEditor || !this.accountKey || this.profileBeforeEdit.length !== 4) { return; }
+    const epoch = this.sessionEpoch;
+    const key = this.accountKey;
+    const before = this.profileBeforeEdit;
+    const draft = this.profileDraft.map((v: string) => v.trim());
+    const name = draft[0] !== before[0].trim() ? draft[0] : undefined;
+    const bio = draft[1] !== before[1].trim() ? draft[1] : undefined;
+    const online = name !== undefined || bio !== undefined;
+    const extras = draft[2] !== before[2] || draft[3] !== before[3];
+    if (!online && !extras) { this.closeProfileEditor(); return; }
+    if (name === '') { this.toast('昵称不能为空'); return; }
+    if (online && this.offline) { this.toast('请连接网络后保存账号资料'); return; }
+    const current = (): boolean => epoch === this.sessionEpoch && key === this.accountKey;
     this.profileSaving = true;
-    const next = this.profileDraft.map((v: string) => v.trim());
+    let submitted = false;
     try {
-      await store.put('profile_local_v1', next);
-      await store.flush();
-      if (store !== this.composePrefs) { return; }
-      this.profileFields = next;
+      if (online) {
+        const api = JikeApi.get();
+        const latest = await api.getProfile('');
+        if (!current()) { return; }
+        if ((latest.id || latest.username) !== key) { this.toast('账号已变化，请重新打开资料页'); return; }
+        if ((name !== undefined && latest.screenName !== before[0] && latest.screenName !== name) ||
+          (bio !== undefined && latest.bio !== before[1] && latest.bio !== bio)) {
+          this.profile = latest;
+          this.toast('资料已在其他设备修改，请重新打开编辑页核对');
+          return;
+        }
+        if ((name !== undefined && latest.screenName !== name) || (bio !== undefined && latest.bio !== bio)) {
+          await api.editProfile(name, bio);
+        }
+        submitted = true;
+        if (!current()) { return; }
+        const updated = await api.getProfile('');
+        if (!current()) { return; }
+        if ((updated.id || updated.username) !== key) { this.toast('账号已变化，无法核对保存结果'); return; }
+        this.profileSeq++;
+        this.profile = updated;
+        if ((name !== undefined && updated.screenName !== name) || (bio !== undefined && updated.bio !== bio)) {
+          this.toast('账号资料尚未更新，请稍后刷新核对');
+          return;
+        }
+        this.profileBeforeEdit = [updated.screenName, updated.bio, before[2], before[3]];
+      }
+      if (extras) {
+        const store = this.composePrefs;
+        if (!store) { this.toast('本机资料暂不可用'); return; }
+        const local = ['', '', draft[2], draft[3]];
+        await store.put('profile_local_v1', local);
+        await store.flush();
+        if (!current()) { return; }
+        this.profileFields = local;
+      }
       this.profileSaving = false;
       this.closeProfileEditor();
-      this.toast('个人资料已保存在本机');
-    } catch (_) {
-      if (store === this.composePrefs) { this.profileSaving = false; this.toast('保存失败，请重试'); }
+      this.toast(online ? '账号资料已更新' : '本机展示已更新');
+    } catch (err) {
+      if (current()) {
+        this.toast(submitted ? '已提交，请刷新核对账号资料及本机展示' : ((err as Error).message || '未能保存，请重试'));
+      }
+    } finally {
+      if (current()) { this.profileSaving = false; }
     }
   }
 
@@ -8306,20 +8513,23 @@ struct Index {
         Blank()
         Text('编辑个人资料').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.tc('#111111'))
         Blank()
-        Button('保存').backgroundColor(this.accentBg()).fontColor(this.onAccent())
-          .enabled(!this.profileSaving).onClick(() => { this.saveLocalProfile(); })
+        Button(this.profileSaving ? '同步中' : '保存').backgroundColor(this.accentBg()).fontColor(this.onAccent())
+          .enabled(!this.profileSaving).onClick(() => { this.saveAccountProfile(); })
       }.width('100%')
       Scroll() {
         Column({ space: 8 }) {
-          Text('仅在本机的个人主页显示，留空可恢复账号原有资料。').fontSize(13)
+          Text('昵称和简介将同步到即刻账号，其他人也能看到。').fontSize(13)
             .fontColor(this.tc('#666666')).lineHeight(20).margin({ bottom: 5 })
           ForEach(['昵称', '个人简介', '所在地', '兴趣爱好'], (label: string, i: number) => {
+            if (i === 2) {
+              Text('仅本机展示 · 不同步到即刻').fontSize(13).fontColor(this.tc('#777777')).margin({ top: 10 })
+            }
             Text(label).fontSize(14).fontColor(this.tc('#555555')).fontWeight(FontWeight.Medium)
             TextInput({ text: this.profileDraft[i] || '', placeholder: (i === 0 ? this.profile.screenName :
               i === 1 ? this.profile.bio : i === 2 ? this.profile.location : '') || ('填写' + label) })
               .height(44).maxLength(i === 1 ? 180 : i === 3 ? 80 : 32).fontSize(15)
               .fontColor(this.tc('#111111')).backgroundColor(this.pc('#EEF2F4', '#34363B'))
-              .borderRadius(14).onChange((v: string) => { this.profileDraft[i] = v; })
+              .enabled(!this.profileSaving).borderRadius(14).onChange((v: string) => { this.profileDraft[i] = v; })
           }, (label: string) => label)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
@@ -8336,8 +8546,9 @@ struct Index {
         Blank()
         Button('编辑个人资料').fontSize(14).height(36).backgroundColor(this.accentSoftBg()).fontColor(this.accentInk())
           .onClick(() => {
-            if (!this.composePrefs) { this.toast('账号资料尚未就绪'); return; }
-            this.profileDraft = [0, 1, 2, 3].map((i: number) => this.profileFields[i] || '');
+            if (!this.accountKey || !this.profileLoaded) { this.toast('账号资料尚未就绪'); return; }
+            this.profileBeforeEdit = [this.profile.screenName, this.profile.bio, this.profileFields[2] || '', this.profileFields[3] || ''];
+            this.profileDraft = this.profileBeforeEdit.slice();
             this.profileEditor = true;
           })
       }.width('100%')
@@ -8355,7 +8566,7 @@ struct Index {
       if (this.profileOptions) {
         Column() {
           Text('只影响本机显示，不改变对外公开范围。').fontSize(12).fontColor(this.tc('#777777')).width('100%')
-          ForEach(['即刻号', '个人简介', '认证信息', '所在地', '加入时间', '兴趣爱好', '常发圈子', '主页访客'], (field: string) => {
+          ForEach(['即刻号', '个人简介', '认证信息', '所在地', '加入时间', '兴趣爱好', '主页访客'], (field: string) => {
             Row() {
               Text(field).fontSize(14).fontColor(this.tc('#111111'))
               Blank()
@@ -8588,7 +8799,7 @@ struct Index {
       .padding({ left: 12, right: 16, top: 10, bottom: 8 })
       .alignItems(VerticalAlign.Center)
 
-      if (this.userLoading && this.userProfile.id === '') {
+      if (this.userLoading && this.userProfile.id === '' && !this.avatarMoving && !this.userProfile.avatarUrl) {
         Column() {
           LoadingProgress().width(28).height(28)
           Text('正在加载用户主页…').fontSize(12).fontColor(this.tc('#999999')).margin({ top: 8 })
@@ -8617,7 +8828,9 @@ struct Index {
           ListItem() {
             Column() {
               Row() {
-                this.UserAvatar(this.userProfile.avatarUrl, this.userProfile.screenName, 56)
+                Stack() {
+                  this.UserAvatar(this.userProfile.avatarUrl, this.userProfile.screenName, 56)
+                }.id('userProfileAvatar').width(56).height(56).opacity(this.avatarMoving ? 0 : 1)
                 Column() {
                   Text(this.userProfile.screenName !== '' ? this.userProfile.screenName : '即友')
                     .fontSize(18)
@@ -8641,7 +8854,7 @@ struct Index {
                   .padding({ left: 18, right: 18 })
                   .backgroundColor(this.userProfile.following ? this.pc('#F1F2F4', '#2C2C2E') : this.accentBg())
                   .fontColor(this.userProfile.following ? this.tc('#111111') : this.onAccent())
-                  .enabled(!this.userFollowBusy && !this.userRefreshing)
+                  .enabled(!this.userLoading && !this.userFollowBusy && !this.userRefreshing)
                   .onClick(() => {
                     this.toggleFollow();
                   })
@@ -8753,7 +8966,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor(this.pageBg())
-    .transition(this.slideXTransition())
+    .transition(this.avatarMoving ? TransitionEffect.OPACITY : this.slideXTransition())
   }
 
   @Builder
@@ -8811,7 +9024,8 @@ struct Index {
           ForEach(this.userListUsers, (u: UserUi) => {
             ListItem() {
               Row() {
-                this.UserAvatar(u.avatarUrl, u.screenName, 44)
+                Stack() { this.UserAvatar(u.avatarUrl, u.screenName, 44) }
+                  .onClick((e: ClickEvent) => { this.openUser(u.username || u.id, u.screenName, u.avatarUrl, e.target.area); })
                 Column() {
                   Text(u.screenName !== '' ? u.screenName : '即友')
                     .fontSize(15)
@@ -8941,7 +9155,8 @@ struct Index {
               Blank()
               if (this.visitorLatest() !== null) {
                 Column() {
-                  this.UserAvatar(this.visitorLatestAvatar(), this.visitorLatestName(), 50)
+                  Stack() { this.UserAvatar(this.visitorLatestAvatar(), this.visitorLatestName(), 50) }
+                    .onClick((e: ClickEvent) => { this.openUser(this.visitorLatestUsername(), this.visitorLatestName(), this.visitorLatestAvatar(), e.target.area); })
                   Text(this.visitorLatestName())
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
@@ -8966,7 +9181,8 @@ struct Index {
 
             if (this.visitorLatest() !== null) {
               Row() {
-                this.UserAvatar(this.visitorLatestAvatar(), this.visitorLatestName(), 42)
+                Stack() { this.UserAvatar(this.visitorLatestAvatar(), this.visitorLatestName(), 42) }
+                  .onClick((e: ClickEvent) => { this.openUser(this.visitorLatestUsername(), this.visitorLatestName(), this.visitorLatestAvatar(), e.target.area); })
                 Column() {
                   Text(this.visitorLatestName())
                     .fontSize(15)
@@ -9026,7 +9242,8 @@ struct Index {
             } else {
               ForEach(this.visitorHistory, (rec: VisitorRecordUi) => {
                 Row() {
-                  this.UserAvatar(rec.avatarUrl, rec.screenName, 40)
+                  Stack() { this.UserAvatar(rec.avatarUrl, rec.screenName, 40) }
+                    .onClick((e: ClickEvent) => { this.openUser(rec.username, rec.screenName, rec.avatarUrl, e.target.area); })
                   Column() {
                     Text(rec.screenName !== '' ? rec.screenName : '即友')
                       .fontSize(14)
@@ -9142,7 +9359,23 @@ struct Index {
   private selectMeSection(index: number): void {
     if (index === this.meSection || index < 0 || index > 2) { return; }
     this.blurInput();
-    const direction = index > this.meSection ? 1 : -1;
+    const previous = this.meSection;
+    const direction = index > previous ? 1 : -1;
+    const current = Math.max(0, this.readOffset(this.meScroller));
+    this.sectionPositions[previous] = current;
+    // 虚拟列表用估算高度计算总偏移。记住屏幕上缘所在行和行内距离，避免重新测量时跳动。
+    this.sectionRows[previous] = -1;
+    try {
+      const row = this.meScroller.getItemIndex(32, this.statusInset + 1);
+      if (row > 0) {
+        const rect = this.meScroller.getItemRect(row);
+        if (rect.height > 0) {
+          this.sectionRows[previous] = row;
+          this.sectionInsets[previous] = this.statusInset - rect.y;
+        }
+      }
+    } catch (_) {}
+    const target = this.sectionPositions[index] < 0 ? current : this.sectionPositions[index];
     const seq = ++this.sectionEpoch;
     this.meSection = index;
     this.sectionOffset = this.animEnabled ? 44 * direction : 0;
@@ -9156,8 +9389,19 @@ struct Index {
         });
       }));
     }
-    this.bookmarkQuery = '';
-    this.meScroller.scrollToIndex(0, false, ScrollAlign.START);
+    // 列表内容替换后再定位。首次进入沿用当前高度，返回时恢复对应分栏的位置。
+    this.getUIContext().postFrameCallback(new NextFrame(() => {
+      if (seq !== this.sectionEpoch || this.meSection !== index) { return; }
+      try {
+        const row = this.sectionRows[index];
+        if (row > 0) {
+          this.meScroller.scrollToIndex(row, false, ScrollAlign.START,
+            { extraOffset: LengthMetrics.vp(this.sectionInsets[index]) });
+        } else {
+          this.meScroller.scrollTo({ xOffset: 0, yOffset: target, animation: false });
+        }
+      } catch (_) {}
+    }));
     this.resetBar();
     if (index !== 2) { this.schedulePaging(); }
   }
@@ -9191,7 +9435,8 @@ struct Index {
   SavedRow(item: PostUi) {
     Column({ space: 9 }) {
       Row({ space: 10 }) {
-        this.UserAvatar(item.avatarUrl || '', item.authorName || '即友', 36)
+        Stack() { this.UserAvatar(item.avatarUrl || '', item.authorName || '即友', 36) }
+          .onClick((e: ClickEvent) => { this.openUser(item.authorUsername, item.authorName, item.avatarUrl, e.target.area); })
         Text(item.authorName || '即友').fontSize(15).fontWeight(FontWeight.Medium)
           .fontColor(this.tc('#111111')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         this.BookmarkButton(item)
@@ -9253,9 +9498,9 @@ struct Index {
             }.width('100%')
           } else {
             Row() {
-              this.UserAvatar(this.profile.avatarUrl, this.profileFields[0] || this.profile.screenName, 64)
+              this.UserAvatar(this.profile.avatarUrl, this.profile.screenName, 64)
               Column() {
-                Text(this.profileFields[0] || this.profile.screenName).fontSize(18).fontWeight(FontWeight.Bold)
+                Text(this.profile.screenName).fontSize(18).fontWeight(FontWeight.Bold)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .fontColor(this.tc('#111111'))
                 if (!this.hiddenProfile.includes('即刻号') && this.displayHandle(this.profile.username, this.profile.id) !== '') {
@@ -9269,8 +9514,8 @@ struct Index {
             }
             .width('100%')
 
-            if (!this.hiddenProfile.includes('个人简介') && (this.profileFields[1] || this.profile.bio)) {
-              Text(this.profileFields[1] || this.profile.bio).fontSize(14).lineHeight(22)
+            if (!this.hiddenProfile.includes('个人简介') && this.profile.bio) {
+              Text(this.profile.bio).fontSize(14).lineHeight(22)
                 .fontColor(this.tc('#555555')).margin({ top: 10 }).width('100%')
             }
             Flex({ wrap: FlexWrap.Wrap }) {
@@ -9285,19 +9530,6 @@ struct Index {
               }
               if (!this.hiddenProfile.includes('兴趣爱好') && this.profileFields[3]) { this.ProfileTag(this.profileFields[3]) }
             }.width('100%').margin({ top: 4 })
-            if (!this.hiddenProfile.includes('常发圈子') && this.personalTopics().length) {
-              Row({ space: 8 }) {
-                Text('常发圈子').fontSize(12).fontColor(this.tc('#777777'))
-                Scroll() {
-                  Row({ space: 10 }) {
-                    ForEach(this.personalTopics().slice(0, 5), (topic: TopicUi) => {
-                      Text('#' + topic.content).fontSize(13).fontColor(this.accentInk()).padding({ top: 9, bottom: 9 })
-                        .onClick(() => { this.openTopic(topic.id, topic.content); })
-                    }, (topic: TopicUi) => topic.id)
-                  }
-                }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-              }.width('100%').margin({ top: 3 })
-            }
             if (!this.hiddenProfile.includes('主页访客')) {
             // 主页访客入口：今日访客数 + 最近访客，点击查看访客页
             Row() {
@@ -9450,7 +9682,10 @@ struct Index {
       ListItem() {
         Text('此客户端为第三方学习项目，与即刻官方无关；接口可能随官方更新失效。')
           .fontSize(11).fontColor(this.tc('#AAAAAA')).margin({ top: 6, bottom: 24 })
-          .padding({ left: 16, right: 16 }).width('100%')
+          // 空分栏也允许资料栏滑出，让切换栏留在屏幕内。
+          .padding({ left: 16, right: 16, bottom: (this.meSection === 2 && !this.filteredBookmarks().length) ||
+            (this.meSection === 1 && !this.albumUrls().length) || (this.meSection === 0 && !this.myPosts.length) ?
+            Math.max(0, this.pageHeight - this.statusInset - this.gestureInset - 324) : 0 }).width('100%')
       }
     }
     .width('100%')

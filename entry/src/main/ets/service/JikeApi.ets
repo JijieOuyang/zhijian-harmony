@@ -548,6 +548,23 @@ export class JikeApi {
 
   /* -------------------------- 用户关系 -------------------------- */
 
+  // 仅提交用户主动修改的账号字段，传入空简介表示清空。写入后重新获取当前账号资料。
+  async editProfile(name: string | undefined, bio: string | undefined): Promise<void> {
+    const body: Record<string, Object> = {};
+    if (name !== undefined) { body['screenName'] = name; }
+    if (bio !== undefined) { body['bio'] = bio; }
+    if (name === undefined && bio === undefined) { return; }
+    const response = await this.authed(http.RequestMethod.POST, '/1.0/users/editProfile', body);
+    this.ensureOk(response);
+  }
+
+  async searchMentionUsers(name: string): Promise<UserUi[]> {
+    const body: Record<string, Object> = { 'keywords': name };
+    const result = await this.authed(http.RequestMethod.POST, '/1.0/mentions/searchUser', body);
+    this.ensureOk(result);
+    return this.extractObjectList(this.parseObject(result.text)).map((raw: Object) => toUserUi(raw as ApiUser));
+  }
+
   async getUserFollowingList(username: string, limit: number = 20, loadMoreKey: Object | null = null): Promise<UserListPage> {
     return this.getUserRelationList('/1.0/userRelation/getFollowingList', username, limit, loadMoreKey);
   }

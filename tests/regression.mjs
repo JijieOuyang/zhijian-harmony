@@ -199,7 +199,7 @@ const detailMethods = [
   'personalTopics','albumUrls','singleImgW','singleImgH','singleImgRatio','previewVideo','nextVideoSource','retryVideo','closeVideo','clearVideoTimer','jumpToComments','applyCommentLikeById','doSearch'
 ];
 const real = stripTypeScriptTypes(normal + webTools + postFactories + '\nclass Page {\n' + detailMethods.map(k => method(index,k)).join('\n') +
-  '\n}\nclass Service {\n' + method(service,'addComment') + '\n}\n({ Page, Service, mediaSite, pageCard, commentPieces, toTopicUi, toUserUi, toCommentUi, toNoticeUi, toPostUi, compactBody, isWebAddress })');
+  '\n}\nclass Service {\n' + method(service,'addComment') + '\n' + method(service,'editProfile') + '\n}\n({ Page, Service, mediaSite, pageCard, commentPieces, toTopicUi, toUserUi, toCommentUi, toNoticeUi, toPostUi, compactBody, isWebAddress })');
 function detailFixture() {
   const api = {}, frames = [], calls = [], writes = new Map();
   const env = runInNewContext(real, {
@@ -946,4 +946,34 @@ test('正文提及同名不绑定错误账号或头像，缺资料时保留链�
   const pieces=env.commentPieces('@阿蓝 @小白',[{name:'阿蓝',username:'a',avatar:'A'},{name:'阿蓝',username:'b',avatar:'B'}]);
   assert.equal(pieces.filter(p=>p.mention).length,2);
   assert.ok(pieces.every(p=>!p.username&&!p.avatar));
+});
+
+test('网页版 urlsInText 的提及保留真实账号、原文和独立分享链接',()=>{
+  const {env,page}=detailFixture();
+  const mention={originalUrl:'https://t.okjike.com/a',url:'jike://user/real-a?from=feed',type:'mention',title:'同名'};
+  const other={originalUrl:'@老昵称',url:'https://web.okjike.com/u/real-b/',type:'MENTION',title:'@同名'};
+  const link={originalUrl:'https://example.org/article',type:'link',title:'文章'};
+  const raw='你好 '+mention.originalUrl+' 和 @老昵称\n下一段 '+link.originalUrl;
+  const post=env.toPostUi({content:raw,urlsInText:[mention,other,link],target:{content:'@老昵称',urlsInText:[other]}});
+  assert.equal(post.content,raw);
+  const body=page.postBody(post,false);
+  assert.equal(body.links.length,1);assert.equal(body.links[0].label,'文章');
+  const pieces=env.commentPieces(body.text,body.mentions);
+  assert.deepEqual(Array.from(pieces.filter(p=>p.mention),p=>p.username),['real-a','real-b']);
+  assert.equal(pieces.filter(p=>p.gap).length,1);
+  const quote=page.postBody(post,true);assert.equal(quote.links.length,0);
+  assert.equal(env.commentPieces(quote.text,quote.mentions)[0].username,'real-b');
+  const c=env.toCommentUi({content:mention.originalUrl,urlsInText:[mention]});
+  assert.equal(c.mentions[0].username,'real-a');assert.equal(c.linkUrl,'');
+});
+
+test('资料写入使用当前账号接口，省略未改字段，允许清空简介',async()=>{
+  const {env}=detailFixture();
+  const service=new env.Service(),requests=[];
+  service.authed=async(method,path,body)=>{requests.push([method,path,{...body}]);return {status:200}};
+  service.ensureOk=r=>assert.equal(r.status,200);
+  await service.editProfile(undefined,undefined);
+  await service.editProfile('新名字',undefined);
+  await service.editProfile(undefined,'');
+  assert.deepEqual(requests,[['POST','/1.0/users/editProfile',{screenName:'新名字'}],['POST','/1.0/users/editProfile',{bio:''}]]);
 });
